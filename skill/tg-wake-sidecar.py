@@ -47,7 +47,14 @@ def main(argv):
         raise SystemExit("нет remote.json рядом со скриптом — это сайдкар для другого устройства")
     log("старт: устройство %s, мост %s, agentapi %s" % (C.remote().get("device"), C.base_url(), exe or "НЕ НАЙДЕН"))
     down = 0
+    mtime = _mtime()
     while True:
+        # Переустановка поменяла remote.json (адреса моста, ключ) — перечитываем без перезапуска.
+        if _mtime() != mtime:
+            mtime = _mtime()
+            C._remote = None
+            C._url_i = 0
+            log("remote.json изменился: мост %s" % ", ".join(C.urls()))
         try:
             r = C._request("/api/agent/device/wait", {"chunk": 50}, timeout=80)
             if down:
@@ -56,7 +63,7 @@ def main(argv):
         except C.ServiceDown as e:
             down += 1
             if down in (1, 10) or down % 60 == 0:
-                log("мост не отвечает (%s) — туннель или ПК; жду" % e)
+                log("мост не отвечает (%s) — ПК выключен, нет сети или туннель; жду" % e)
             time.sleep(15)
             continue
         except SystemExit as e:  # HTTP-ошибка (ключ отозван и т.п.)
@@ -71,6 +78,13 @@ def main(argv):
                 C._request("/api/agent/device/report", {"id": w.get("id"), "result": result}, timeout=20)
             except Exception as e:
                 log("не отчитался по #%s: %s" % (w.get("id"), e))
+
+
+def _mtime():
+    try:
+        return os.path.getmtime(C.REMOTE_FILE)
+    except OSError:
+        return None
 
 
 if __name__ == "__main__":

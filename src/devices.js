@@ -104,8 +104,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     if (keep) console.log('ключ устройства прежний (новый — с --new-key)');
     // ssh-хост ПК с точки зрения устройства (Host из его ~/.ssh/config): настройка device_ssh_host.
     const pcHost = setting('device_ssh_host', null) || '<ssh-хост ПК>';
+    // Адреса выбирает install.ps1: публичный HTTPS моста (public_url), SSH-туннель — запасной или
+    // единственный, если публичного адреса нет; на самом ПК — напрямую 127.0.0.1.
+    const pub = (setting('public_url', '') || '').replace(/\/$/, '');
     fs.writeFileSync(path.join(out, 'remote.json'), JSON.stringify({ url: 'http://127.0.0.1:18787', token, device: name, client: 'antigravity',
-      ...(setting('device_ssh_host', null) ? { pc_host: pcHost } : {}) }, null, 1));
+      ...(pub ? { public_url: pub } : {}), ...(setting('device_ssh_host', null) ? { pc_host: pcHost } : {}) }, null, 1));
     console.log(`пакет: ${out}\nна устройстве:\n  scp -r ${pcHost}:${out.replace(/\\/g, '/')} "$env:TEMP\\sb-bundle"\n  powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\sb-bundle\\install.ps1"`);
   } else if (cmd === 'revoke' && name) console.log(revoke(name) ? 'revoked' : 'нет такого устройства');
   else if (cmd === 'list') for (const d of list()) console.log(d.name, d.kind || '', d.label || '', d.revoked ? 'REVOKED' : '', d.last_seen ? new Date(d.last_seen * 1000).toISOString() : 'never');

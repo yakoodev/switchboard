@@ -27,9 +27,9 @@ Files: the bridge sees only the PC's disk, the clients handle that for you — `
 `tg-share.py` upload your local file first, and files the owner sends (photos, voice, documents)
 are downloaded to the laptop: the `📎 FILE:` paths in `tg-inbox.py` are local.
 
-If a script prints `SWITCHBOARD_DOWN`, the tunnel or the PC is down: run
-`Start-ScheduledTask switchboard-tunnel`, wait ~15 s, retry once; if it still fails, tell the owner
-in this chat (the laptop can't fix the PC).
+If a script prints `SWITCHBOARD_DOWN`, the bridge on the PC is unreachable (PC off, no internet, or
+— if the addresses include 127.0.0.1 — the SSH tunnel is down: `Start-ScheduledTask switchboard-tunnel`).
+Wait ~15 s and retry once; if it still fails, tell the owner in this chat (you can't fix the PC from here).
 
 ## Scripts
 

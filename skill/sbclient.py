@@ -7,7 +7,7 @@
 Если сервис не отвечает — клиент сам поднимает его (supervisor.js, отвязанным процессом) и
 повторяет запрос. Python 3.6+, только stdlib.
 """
-import os, re, sys, io, json, time, subprocess, urllib.request, urllib.error
+import os, re, sys, io, json, time, socket, subprocess, urllib.request, urllib.error
 
 for _name in ("stdout", "stderr"):
     _s = getattr(sys, _name, None)
@@ -26,8 +26,9 @@ TG_HOME = os.path.abspath(os.environ.get("TG_HOME") or (os.path.join(_HERE, "dat
 SERVICE_FILE = os.path.join(TG_HOME, "switchboard.json")
 TOKEN_FILE = os.path.join(TG_HOME, "agent.token")
 DEFAULT_ROOT = os.path.join(os.path.expanduser("~"), "source", "repos", "switchboard")
-# Другое устройство (ноут): сервис живёт на ПК, сюда — только через туннель. remote.json:
-# {"url": "http://127.0.0.1:8787", "token": "dev_…", "device": "laptop", "client": "antigravity"}
+# Другое устройство (ноут): сервис живёт на ПК. remote.json:
+# {"urls": ["https://мост.пример", "http://127.0.0.1:18787"], "token": "dev_…", "device": "laptop", "client": "antigravity"}
+# urls — по порядку: обычно публичный HTTPS-адрес моста, запасной — SSH-туннель к ПК. Старый формат — "url".
 REMOTE_FILE = _LOCAL_REMOTE if os.path.exists(_LOCAL_REMOTE) else os.path.join(TG_HOME, "remote.json")
 WORKSPACES_FILE = os.path.join(TG_HOME, "workspaces.json")
 
@@ -56,8 +57,23 @@ def remote():
     return _remote
 
 
+def urls():
+    if os.environ.get("SWITCHBOARD_URL"):
+        return [os.environ["SWITCHBOARD_URL"].rstrip("/")]
+    r = remote()
+    lst = r.get("urls") or []
+    if isinstance(lst, str):
+        lst = [lst]
+    lst = [u.rstrip("/") for u in lst if u] or ([r["url"].rstrip("/")] if r.get("url") else [])
+    return lst or [(service_info().get("url") or "http://127.0.0.1:8787").rstrip("/")]
+
+
+_url_i = 0  # какой из адресов сейчас отвечает
+
+
 def base_url():
-    return (os.environ.get("SWITCHBOARD_URL") or remote().get("url") or service_info().get("url") or "http://127.0.0.1:8787").rstrip("/")
+    u = urls()
+    return u[_url_i % len(u)]
 
 
 def token():
@@ -78,6 +94,19 @@ class ServiceDown(Exception):
 
 
 def _request(path, payload=None, timeout=90, method=None):
+    """Запрос по первому живому адресу: не достучались (запрос точно не дошёл) — следующий адрес."""
+    global _url_i
+    n = len(urls())
+    for k in range(n):
+        try:
+            return _request1(path, payload, timeout, method)
+        except ServiceDown as e:
+            if not e.refused or k == n - 1:
+                raise
+            _url_i += 1
+
+
+def _request1(path, payload=None, timeout=90, method=None):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(base_url() + path, data=data, method=method or ("POST" if data is not None else "GET"))
     req.add_header("Content-Type", "application/json")
@@ -90,12 +119,17 @@ def _request(path, payload=None, timeout=90, method=None):
             body = json.loads(e.read().decode("utf-8"))
         except Exception:
             body = {"error": str(e)}
+        # Прокси перед мостом (публичный адрес): мост недоступен — запрос до него не дошёл.
+        if e.code in (502, 503, 521, 522, 523, 530):
+            raise ServiceDown("HTTP %s от прокси перед мостом" % e.code, refused=True)
+        if e.code == 504:
+            raise ServiceDown("HTTP 504 от прокси перед мостом")
         if e.code == 401 and not token():
             raise ServiceDown("нет ~/.claude/tg/agent.token — сервис ещё ни разу не запускался")
         raise SystemExit("switchboard HTTP %s: %s" % (e.code, body.get("error") or body))
     except (urllib.error.URLError, ConnectionError, OSError) as e:
         reason = getattr(e, "reason", e)
-        refused = isinstance(reason, ConnectionRefusedError) or getattr(reason, "winerror", None) == 10061 \
+        refused = isinstance(reason, (ConnectionRefusedError, socket.gaierror)) or getattr(reason, "winerror", None) == 10061 \
             or getattr(reason, "errno", None) in (111, 10061)
         raise ServiceDown(str(e), refused=refused)
 
@@ -128,7 +162,7 @@ def ensure_service(wait_secs=25.0):
     except ServiceDown:
         pass
     if remote():
-        # Сервис на ПК: поднять его отсюда нельзя — только подождать туннель.
+        # Сервис на ПК: поднять его отсюда нельзя — только подождать.
         time.sleep(5)
         try:
             _request("/api/agent/service/health", timeout=8)
@@ -164,8 +198,8 @@ def call(path, payload=None, timeout=90, method=None, idempotent=True):
                 break
             time.sleep(1 + attempt)
     if remote():
-        raise SystemExit("SWITCHBOARD_DOWN: мост на ПК не отвечает на %s (%s). Он доступен только через SSH-туннель "
-                         "к ПК (задача Windows «switchboard-tunnel»): проверь, что туннель поднят и ПК включён." % (base_url(), last))
+        raise SystemExit("SWITCHBOARD_DOWN: мост на ПК не отвечает (%s; %s). Проверь, что ПК включён и есть интернет; "
+                         "если в адресах есть 127.0.0.1 — это SSH-туннель (задача Windows «switchboard-tunnel»)." % (", ".join(urls()), last))
     raise SystemExit("SWITCHBOARD_DOWN: сервис switchboard не отвечает на %s (%s). "
                      "Код: %s. Попробуй: python tg-service.py start / logs"
                      % (base_url(), last, service_info().get("root") or DEFAULT_ROOT))

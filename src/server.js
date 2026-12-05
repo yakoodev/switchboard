@@ -140,6 +140,21 @@ function clientIp(req) {
   const trusted = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|fc|fd)/.test(remote);
   return trusted && req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : remote;
 }
+// Прямое локальное подключение (не через прокси публичного адреса): ключ ПК работает только так.
+function directLocal(req) {
+  const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  if (!/^(127\.|::1$)/.test(remote)) return false;
+  const h = req.headers;
+  return !(h['x-forwarded-for'] || h['cf-connecting-ip'] || h['x-real-ip'] || h['forwarded'] || h['cf-ray']);
+}
+// Подбор ключей агента извне: после 30 неудач за 10 минут с одного адреса — пауза на 10 минут.
+const badKeys = new Map(); // ip -> { n, since }
+function keyLimited(ip) { const b = badKeys.get(ip); return !!b && b.n >= 30 && Date.now() - b.since < 600000; }
+function keyFailed(ip) {
+  const b = badKeys.get(ip);
+  if (!b || Date.now() - b.since > 600000) badKeys.set(ip, { n: 1, since: Date.now() }); else b.n++;
+  if (badKeys.size > 5000) badKeys.clear();
+}
 function bearer(req, url) {
   const h = req.headers.authorization || '';
   if (h.startsWith('Bearer ')) return h.slice(7);
@@ -196,8 +211,12 @@ const server = http.createServer(async (req, res) => {
   try {
     // --- агенты ---
     if (p.startsWith('/api/agent/')) {
-      const device = A.isAgent(req) ? 'pc' : DV.byToken(req.headers['x-agent-token']);
-      if (!device) return send(res, 401, { error: 'нужен X-Agent-Token' });
+      const ip = clientIp(req);
+      if (keyLimited(ip)) return send(res, 429, { error: 'слишком много неверных ключей — подожди 10 минут' });
+      const pcKey = A.isAgent(req);
+      if (pcKey && !directLocal(req)) return send(res, 403, { error: 'ключ ПК работает только локально; другому устройству нужен свой ключ (node src/devices.js bundle)' });
+      const device = pcKey ? 'pc' : DV.byToken(req.headers['x-agent-token']);
+      if (!device) { keyFailed(ip); return send(res, 401, { error: 'нужен X-Agent-Token' }); }
       const body = req.method === 'POST' ? await readBody(req, device === 'pc' ? undefined : 80 * 1024 * 1024) : {};
       if (device !== 'pc') {
         // Другое устройство: только свои сессии, только своя папка загрузок, без служебного.
