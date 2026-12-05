@@ -36,7 +36,7 @@ in this chat (the laptop can't fix the PC).
 | Script | Use |
 |--------|-----|
 | `tg-topic.py create --name "<project>: <task>"` | Create your topic (once) → `THREAD_ID=<id>`. Re-running returns the same topic. Also `close`, `rename --name`, `status --state working\|waiting\|blocked\|done`. |
-| `tg-send.py "text" [--answers SEQ[,SEQ]] [--plain] [--file] [--buttons "A\|B"]` | Post to your topic. `--answers` replies to those messages and marks them answered. Text is Markdown: wrap secrets in `\|\|secret\|\|` (hidden spoiler), copyable commands/paths in `` `code` ``, code in ```` ``` ```` blocks; `--plain` sends as-is. |
+| `tg-send.py "text" [--answers SEQ[,SEQ]] [--plain] [--file] [--buttons "A\|B"]` | Post to your topic. `--answers` replies to those messages and marks them answered. Text is Markdown: wrap secrets in `\|\|secret\|\|` (hidden spoiler), copyable commands/paths in `` `code` ``, code in ```` ``` ```` blocks; `--plain` sends as-is. `--file` sends the TEXT as a `message.txt` attachment (not a path!); `--text-file PATH` reads the message text from a file. Files go via `tg-photo.py <path> --doc`. |
 | `tg-inbox.py [--seq N]` | New messages (marks them read) + the list of owed replies (a cut preview; `--seq N` shows that message in full again). |
 | `tg-wait.py 10` | Block until a new message in your topic (or 10 minutes pass). |
 | `tg-status.py` | Unread / owed / stop flag. Exit code 10 = something is waiting for you. |

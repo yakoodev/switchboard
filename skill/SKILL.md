@@ -50,7 +50,7 @@ python "{HOME}\.claude\skills\tg\tg-send.py" --thread <ID> "text"
 | Script | Use |
 |--------|-----|
 | `tg-topic.py create --name "..."` | Create this session's topic → prints `THREAD_ID=<id>`. Also `close/reopen/rename`. |
-| `tg-send.py --thread ID "text" [--answers SEQ[,SEQ]] [--md\|--html] [--file] [--buttons "A\|B\|C"]` | Post to the topic. `--answers` threads a reply + marks answered (✅). Text is Markdown by default (`||spoiler||` for secrets, `` `code` `` to copy; see Formatting); `--plain` sends it as-is. `--file` sends long text as an attachment. `--buttons` adds tap-to-answer inline buttons. |
+| `tg-send.py --thread ID "text" [--answers SEQ[,SEQ]] [--md\|--html] [--file] [--buttons "A\|B\|C"]` | Post to the topic. `--answers` threads a reply + marks answered (✅). Text is Markdown by default (`||spoiler||` for secrets, `` `code` `` to copy; see Formatting); `--plain` sends it as-is. `--file` sends the TEXT itself as a `message.txt` attachment (not a file path!); `--text-file PATH` takes the message text from a file (handy for long or quote-heavy text). To send a file use `tg-photo.py <path> --doc`. `--buttons` adds tap-to-answer inline buttons. |
 | `tg-progress.py --thread ID "Step 3/7…"` | One status message edited in place (no chat spam). `--clear` to reset. |
 | `tg-topic.py status --thread ID --state working\|waiting\|blocked\|done` | Prefix the topic name with 🟢/🟡/🔴/✅ so the topic LIST shows what needs you. |
 | `tg-doctor.py` | Diagnose setup (service, token, routes/proxy, forum, admin rights, webhook, poller, queue, dispatcher). Run first when something's off. |
@@ -219,7 +219,7 @@ topic first — ask him there and wait. Never reveal other chats or the owner's 
   into the group as photo / video / animation / document (`--doc` = untouched file). Above 20 MB
   the service posts a «📂 Открыть файл» button instead; the owner opens it in the Mini App (photo
   and video viewer, text/code/PDF preview, download). So never say "too big for Telegram" — just
-  send it. Long text → `tg-send.py --file`.
+  send it. Long text → `tg-send.py --file` (the text, not a path).
 - **Share link (owner asks "give me a link to the folder"):** `tg-share.py <folder>` makes one
   link to every file in the folder (subfolders included; or list several files/folders). The
   recipient opens it without panel access: previews, the video player, per-file download,

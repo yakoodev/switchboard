@@ -231,6 +231,9 @@ export async function send(b) {
   let html = !!b.html;
   if (!text.trim()) return res('send failed: пустой текст — Telegram не принимает пустые сообщения', 1);
   if (/^[-—]{1,2}[\w-]+$/.test(text.trim())) return res(`send failed: «${text.trim()}» похоже на флаг, а не на текст — справка: tg-send.py --help`, 1);
+  // Старые клиенты: --file с путём вместо текста слал message.txt с самим путём внутри.
+  if (b.as_file && /^["']?(?:[A-Za-z]:[\\/]|[\\/]|~[\\/])[^\r\n]*\.[A-Za-z0-9]{1,8}["']?$/.test(text.trim()))
+    return res('send failed: вместо текста передан путь к файлу. --file шлёт вложением сам ТЕКСТ; отправить файл — tg-photo.py <путь> --doc, текст из файла — tg-send.py --text-file <путь>', 1);
   // Markdown — по умолчанию (спойлеры, код с копированием, жирный…); --plain шлёт как есть.
   if (!html && !b.plain) { text = mdToHtml(text); html = true; }
   const answers = (b.answers || []).map(Number).filter(Number.isFinite);
