@@ -57,7 +57,9 @@ node src/supervisor.js          # держит сервер, перезапус�
    scp -r <ssh-хост ПК>:<домашняя папка>/.claude/tg/devices/laptop/bundle "$env:TEMP\sb-bundle"
    powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\sb-bundle\install.ps1"
    ```
-   Скилл `/tg` ляжет в `~/.gemini/config/skills/tg`. Адреса моста установщик выбирает сам: на
+   Скилл ставится найденным агентам (`-Agent antigravity|claude|both`): Antigravity — в
+   `~/.gemini/config/skills/tg`, Claude Code — в `~/.claude/skills/tg` и диспетчер побудки в
+   `~/.claude/skills/tg-dispatcher`. Адреса моста установщик выбирает сам: на
    ПК с мостом — напрямую, иначе публичный HTTPS; `-Ssh` добавляет запасной туннель (задача
    `switchboard-tunnel`, `ssh -L 18787:127.0.0.1:8787` к ПК), `-Url https://…` — свой адрес.
    Клиент переключается на следующий адрес сам, если предыдущий недоступен. Ключ ПК (`agent.token`)
@@ -66,6 +68,9 @@ node src/supervisor.js          # держит сервер, перезапус�
    диске ПК трогает только `media/devices/<устройство>/` (свои файлы клиент загружает сам, файлы
    из топика — скачивает). Спящего агента будит сайдкар `switchboard-wake` в Antigravity
    (`agentapi send-message` в разговор, который агент зарегистрировал через `tg-topic.py conv <id>`).
+   Спящего Claude Code будит диспетчер на самом устройстве: в Claude app того устройства — задача по
+   расписанию раз в 15 минут с текстом `/tg-dispatcher` (модель Haiku). Окно Claude клиент сообщает
+   мосту сам; у Claude топик заводится на его разговор, как на ПК.
 
 ### Гостевой доступ («поделиться чатом»)
 

@@ -246,6 +246,17 @@ def identity(payload):
     """Добавить в запрос, кто спрашивает: сессия Claude или Codex (жёсткая изоляция топиков)."""
     payload = dict(payload)
     if remote():
+        sid = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+        codex = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")
+        if sid and not codex and not os.environ.get("TG_SESSION") and re.match(r"^[A-Za-z0-9_-]{8,50}$", sid):
+            # Claude на этом устройстве: топик — на разговор Claude (как на ПК), а окно Claude app
+            # (local_…) сообщаем мосту, чтобы диспетчер устройства мог его будить.
+            payload["session"] = "dev-%s-%s" % (remote().get("device") or "remote", sid)
+            payload["client"] = "claude"
+            host = (os.environ.get("CLAUDE_CODE_HOST_SESSION_ID") or "").strip()
+            if host:
+                payload["conv_hint"] = host
+            return payload
         payload["session"] = remote_session()
         if remote().get("client"):
             payload["client"] = remote()["client"]

@@ -15,6 +15,10 @@ the agent continues in its own window with its own permissions.
 
 Scripts live in `{HOME}\.claude\skills\tg\`.
 
+On a secondary device (the bridge runs on the owner's main PC; there is a `remote.json` next to the
+scripts) everything below works the same: the waiter takes only wakes for Claude agents of THIS
+device, and you deliver them to sessions of this device's Claude app.
+
 ## Loop
 
 0. **First, one cheap check:** `python "{HOME}\.claude\skills\tg\tg-dispatch.py" alive`.

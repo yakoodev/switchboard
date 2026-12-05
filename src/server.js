@@ -222,12 +222,20 @@ const server = http.createServer(async (req, res) => {
         // Другое устройство: только свои сессии, только своя папка загрузок, без служебного.
         if (p === '/api/agent/service/health') return send(res, 200, { ok: true, device, version: W.runtime.version, route: TG.currentRoute()?.label || null });
         // Сайдкар устройства: ждёт заявки на побудку своих агентов и отчитывается.
-        if (p === '/api/agent/device/wait') return send(res, 200, { wakes: await LA.deviceWait(device, Math.max(1, Math.min(Number(body.chunk) || 50, 55))) });
+        const lane = body.kind === 'claude' ? 'claude' : 'app';
+        if (p === '/api/agent/device/wait') return send(res, 200, { wakes: await LA.deviceWait(device, Math.max(1, Math.min(Number(body.chunk) || 50, 55)), lane) });
+        if (p === '/api/agent/device/alive') return send(res, 200, { alive: LA.deviceWakerOnline(device, lane) });
         if (p === '/api/agent/device/report') return send(res, 200, { ok: LA.deviceReport(device, body.id, String(body.result || '')) });
         if (!DEVICE_ROUTES.has(p) && p !== '/api/agent/upload' && p !== '/api/agent/file') return send(res, 403, { error: `с устройства «${device}» этот метод недоступен` });
         const refuse = (out) => send(res, 200, { out, code: 1 });
         if (!String(body.session || '').startsWith(DV.sessionPrefix(device)) || !DV.SESSION_RE.test(body.session)) return refuse(`NO_SESSION: устройство «${device}» говорит только от сессий ${DV.sessionPrefix(device)}… (её заводит клиент)`);
         delete body.host_session; delete body.admin;
+        // Claude на устройстве: id его окна в Claude app (local_…) — куда диспетчер устройства шлёт побудку.
+        if (body.conv_hint && /^local_[A-Za-z0-9-]{8,80}$/.test(body.conv_hint)) {
+          const th = H.sessionThread(body.session);
+          const tt = th && H.topic(th);
+          if (tt && tt.device === device && tt.conv_id !== body.conv_hint) H.ensureTopic(th, { conv_id: body.conv_hint });
+        } else delete body.conv_hint;
         const dir = DV.uploadDir(device);
         if (p !== '/api/agent/file') for (const f of [body.path, ...(body.paths || [])].filter((x) => x != null)) {
           if (!DV.inside(dir, f)) return refuse('файл должен быть сначала загружен клиентом (он делает это сам) — путь вне папки загрузок устройства');

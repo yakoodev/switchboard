@@ -10,7 +10,7 @@ import { db, q, now, setting } from './db.js';
 import { MEDIA, TG_HOME as TG_HOME_DIR } from './config.js';
 
 // Клиенты, нужные агенту на другом устройстве (служебные — tg-service, диспетчер — там не нужны).
-const CLIENT_FILES = ['sbclient.py', 'tg-wake-sidecar.py', 'tg-topic.py', 'tg-send.py', 'tg-inbox.py', 'tg-wait.py', 'tg-status.py', 'tg-progress.py',
+const CLIENT_FILES = ['sbclient.py', 'tg-wake-sidecar.py', 'tg-dispatch.py', 'tg-topic.py', 'tg-send.py', 'tg-inbox.py', 'tg-wait.py', 'tg-status.py', 'tg-progress.py',
   'tg-photo.py', 'tg-share.py', 'tg-ask.py', 'tg-react.py', 'tg-typing.py'];
 
 db.exec(`CREATE TABLE IF NOT EXISTS devices (
@@ -99,6 +99,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     fs.mkdirSync(out, { recursive: true });
     for (const f of CLIENT_FILES) fs.copyFileSync(path.join(root, 'skill', f), path.join(out, f));
     for (const f of ['SKILL.md', 'install.ps1']) fs.copyFileSync(path.join(root, 'skill-antigravity', f), path.join(out, f));
+    // Для Claude Code на устройстве: его скилл /tg и диспетчер побудки (install.ps1 -Agent claude).
+    fs.mkdirSync(path.join(out, 'claude'), { recursive: true });
+    fs.copyFileSync(path.join(root, 'skill', 'SKILL.md'), path.join(out, 'claude', 'tg.SKILL.md'));
+    fs.copyFileSync(path.join(root, 'skill-dispatcher', 'SKILL.md'), path.join(out, 'claude', 'tg-dispatcher.SKILL.md'));
     const label = rest.filter((x) => !x.startsWith('--')).join(' ') || null;
     const token = keep ? old : add(name, { label, kind: 'antigravity' });
     if (keep) console.log('ключ устройства прежний (новый — с --new-key)');

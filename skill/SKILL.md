@@ -69,7 +69,12 @@ The service is auto-started by any script if it isn't running; you normally neve
 
 ## Procedure
 
-**0. Config check.** If `{HOME}\.claude\tg\config.env` is missing, STOP and tell the
+**0. Config check.** On a secondary device (there is a `remote.json` next to these scripts) skip
+this step: the bridge runs on the owner's main PC, the clients reach it themselves, and service
+commands (`tg-service.py start/restart`, logs) are not available from here — if a script prints
+`SWITCHBOARD_DOWN`, retry once in ~15 s, then tell the owner. Files you send are uploaded by the
+clients, files from the owner are downloaded to this device (`📎 FILE:` paths are local).
+Otherwise: if `{HOME}\.claude\tg\config.env` is missing, STOP and tell the
 user to run `python "{HOME}\.claude\skills\tg\tg-setup.py" --token <BOT_TOKEN>`
 (see the skill README). Do not proceed without it.
 

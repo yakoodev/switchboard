@@ -275,9 +275,12 @@ export function dispatcherReport(id, result) {
 // --- побудка агентов других устройств ---------------------------------------------------
 // На устройстве живёт сайдкар Antigravity (tg-wake-sidecar.py): он ждёт здесь заявки своего
 // устройства и передаёт их в разговор агента (agentapi send-message <разговор> <текст>).
-const deviceWaiters = new Map(); // device -> { waiting, last }
-export function deviceWakerOnline(dev) {
-  const w = deviceWaiters.get(dev);
+// На устройстве два «будильника»: сайдкар Antigravity (полоса app) и диспетчер Claude (полоса
+// claude, сессия Claude app на том устройстве). Каждый берёт только заявки своих агентов.
+export const laneOf = (t) => (t?.agent_kind === 'claude' ? 'claude' : 'app');
+const deviceWaiters = new Map(); // `${device}:${lane}` -> { waiting, last }
+export function deviceWakerOnline(dev, lane = 'app') {
+  const w = deviceWaiters.get(`${dev}:${lane}`);
   return !!w && (w.waiting > 0 || now() - w.last < 90);
 }
 export function devicePrompt(t) {
@@ -286,25 +289,27 @@ export function devicePrompt(t) {
     'Продолжи в режиме /tg (скилл tg): tg-status.py и tg-inbox.py, ответь на всё (--answers), продолжай работу. ' +
     'Можешь закончить ход, когда ответил — мост разбудит тебя снова на следующее сообщение.';
 }
-function deviceRows(dev) {
+function deviceRows(dev, lane) {
   q("UPDATE wakes SET status='pending' WHERE mode='device' AND status='running' AND dispatched < ?").run(now() - 300);
   q("UPDATE wakes SET status='failed', result='устройство не забрало заявку за 30 минут', ended=? WHERE mode='device' AND status='pending' AND created < ?").run(now(), now() - WAKE_TTL);
   return q(`SELECT w.id, w.thread, w.local_id AS conv, w.prompt FROM wakes w JOIN topics t ON t.thread=w.thread
-            WHERE w.mode='device' AND w.status='pending' AND t.device=? ORDER BY w.id`).all(dev);
+            WHERE w.mode='device' AND w.status='pending' AND t.device=?
+              AND (CASE WHEN t.agent_kind='claude' THEN 'claude' ELSE 'app' END)=? ORDER BY w.id`).all(dev, lane);
 }
-export async function deviceWait(dev, chunkSec) {
-  const st = deviceWaiters.get(dev) || { waiting: 0, last: 0 };
-  deviceWaiters.set(dev, st);
+export async function deviceWait(dev, chunkSec, lane = 'app') {
+  const key = `${dev}:${lane}`;
+  const st = deviceWaiters.get(key) || { waiting: 0, last: 0 };
+  deviceWaiters.set(key, st);
   st.waiting++; st.last = now();
   try {
-    let rows = deviceRows(dev);
+    let rows = deviceRows(dev, lane);
     if (!rows.length) {
       await new Promise((resolve) => {
         const fn = () => { clearTimeout(timer); wakeListeners.delete(fn); resolve(); };
         const timer = setTimeout(fn, chunkSec * 1000);
         wakeListeners.add(fn);
       });
-      rows = deviceRows(dev);
+      rows = deviceRows(dev, lane);
     }
     for (const w of rows) q("UPDATE wakes SET status='running', dispatched=? WHERE id=?").run(now(), w.id);
     return rows;
@@ -358,12 +363,14 @@ export async function wake(thread, byWhom, { trigger = 'manual', force = false }
     // Агент другого устройства (Antigravity): будит сайдкар на том устройстве через agentapi.
     if (!t.conv_id) return { ok: false, error: `агент на устройстве «${t.device}» не сообщил id своего разговора (tg-topic.py conv) — будить некого` };
     const r = q(`INSERT INTO wakes(thread, session_id, local_id, mode, status, trigger, by_whom, prompt, created)
-                 VALUES(?,?,?,?,?,?,?,?,?)`).run(thread, t.session_id, t.conv_id, 'device', 'pending', trigger, byWhom || '', devicePrompt(t), now());
+                 VALUES(?,?,?,?,?,?,?,?,?)`).run(thread, t.session_id, t.conv_id, 'device', 'pending', trigger, byWhom || '', laneOf(t) === 'claude' ? wakePrompt(t) : devicePrompt(t), now());
     const id = Number(r.lastInsertRowid);
     L.info(`wake #${id} thread=${thread} trigger=${trigger} by=${byWhom} (устройство ${t.device})`);
     for (const fn of wakeListeners) fn();
     H.bus.emit('topic', thread);
-    if (!deviceWakerOnline(t.device)) return { ok: true, runId: id, warning: `устройство «${t.device}» сейчас не на связи — разбужу, когда появится (до 30 минут)` };
+    if (!deviceWakerOnline(t.device, laneOf(t))) return { ok: true, runId: id, warning: laneOf(t) === 'claude'
+      ? `диспетчер Claude на устройстве «${t.device}» сейчас не на связи — разбужу, когда он появится (до 30 минут)`
+      : `устройство «${t.device}» сейчас не на связи — разбужу, когда появится (до 30 минут)` };
     return { ok: true, runId: id };
   }
 
@@ -422,7 +429,7 @@ export function maybeAutoWake(thread) {
 // Подметание раз в минуту: непрочитанное у спящего агента будим, как только есть кому —
 // в том числе сообщения, написанные пока Claude app был закрыт (тогда заявки протухали).
 function autoWakeEnabled(t) {
-  if (t.device && (!t.conv_id || !deviceWakerOnline(t.device))) return false;
+  if (t.device && (!t.conv_id || !deviceWakerOnline(t.device, laneOf(t)))) return false;
   return t.auto_wake === 1 || (t.auto_wake !== -1 && setting('auto_wake_all', false));
 }
 

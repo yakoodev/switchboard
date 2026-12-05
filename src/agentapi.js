@@ -43,7 +43,7 @@ export async function topicCmd(b) {
     const r = await TG.call('createForumTopic', { chat_id: H.chat(), name: String(b.name).slice(0, 128) }, { timeout: 20 });
     const thread = r.message_thread_id;
     H.ensureTopic(thread, { name: b.name, cwd: b.cwd || null, status: 'open', session_id: sid, device: b.device || null,
-      agent_kind: b.device ? (/^[a-z]{2,20}$/.test(b.client || '') ? b.client : 'remote') : null });
+      agent_kind: b.device ? (/^[a-z]{2,20}$/.test(b.client || '') ? b.client : 'remote') : null, ...(b.device && b.conv_hint ? { conv_id: b.conv_hint } : {}) });
     if (sid) H.bindSession(sid, thread, b.host_session || null);
     H.touchAgent(thread);
     L.info(`создан топик ${thread} «${b.name}» сессия=${sid || '—'}${b.device ? ` устройство=${b.device}` : ''}`);
