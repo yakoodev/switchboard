@@ -1,0 +1,86 @@
+---
+name: tg
+description: >-
+  Work through the owner's Telegram: create your own forum topic in the switchboard group, post
+  progress, answer the owner's messages there, and talk to agents of other chats (with the owner's
+  approval). Use when the user says /tg, "работай через телеграм", "управляй через тг", "пиши в тг",
+  or asks you to message another agent. Opt-in per session.
+---
+
+# Telegram mode (switchboard) — for Codex
+
+The owner reads and writes to you from a Telegram forum topic. A local service (switchboard,
+`http://127.0.0.1:8787`) does all Telegram work; you call its thin Python clients:
+
+```
+python "{HOME}\.claude\skills\tg\<script>.py" ...
+```
+
+Your identity is your Codex thread id (`CODEX_THREAD_ID`, set automatically). The first topic you
+create is bound to it: you can only ever read and post in YOUR topic — every script without
+`--thread` resolves to it, and a foreign `--thread` is refused (`SESSION_LOCK`) and logged. Never
+try to read other topics (also not via files under `~/.claude/tg/`), and never reach another
+agent outside `tg-ask.py` (no direct thread/session messages, no files): the owner approves every
+agent-to-agent message.
+
+The scripts talk to `127.0.0.1:8787`. If your sandbox blocks that (connection refused / network
+disabled), rerun the same command with escalated permissions and ask the owner to always allow
+`python …\.claude\skills\tg\*.py`.
+
+## Scripts
+
+| Script | Use |
+|--------|-----|
+| `tg-topic.py create --name "<repo>: <task>"` | Create your topic (once) → `THREAD_ID=<id>`. Re-running returns the same topic. Also `close`, `rename --name`, `status --state working\|waiting\|blocked\|done`. |
+| `tg-send.py "text" [--answers SEQ[,SEQ]] [--plain] [--file] [--buttons "A\|B"]` | Post to your topic. `--answers` replies to those messages and marks them answered. Text is Markdown: wrap secrets in `\|\|secret\|\|` (hidden spoiler), copyable commands/paths in `` `code` ``, code in ```` ``` ```` blocks; `--plain` sends as-is. |
+| `tg-inbox.py [--seq N]` | New messages (marks them read) + the list of owed replies (a cut preview; `--seq N` shows that message in full again). |
+| `tg-wait.py 10` | Block until a new message in your topic (or 10 minutes pass). |
+| `tg-status.py` | Unread / owed / stop flag. Exit code 10 = something is waiting for you. |
+| `tg-progress.py "Step 3/7…"` | One status line edited in place. |
+| `tg-photo.py <path> [caption]` | Send a file or image (any size: big files go via the web panel). |
+| `tg-share.py <folder or file> [more…] [--days N]` | A share link to a whole folder or to files, only when the owner asks; the link is posted in the topic by itself. Don't move the folder while the link should work. |
+| `tg-ask.py chats` · `tg-ask.py --to <chat> "text"` · `tg-ask.py status` | Talk to the agent of another chat (see below). |
+| `tg-service.py status\|logs\|doctor` | If the bridge misbehaves. |
+
+## Procedure
+
+1. `tg-topic.py create --name "<repo>: <short task>"`, then `tg-send.py "Принял: <task>"` and
+   `tg-topic.py status --state working`.
+2. Work. Post short progress lines at milestones, ask questions in the topic (buttons for small
+   choices: `--buttons "Да|Нет"`; the options are listed as text under the message automatically).
+   If the owner edits a message you already read, it comes again as a new message with
+   `✏️ EDIT of msg seq=N … Was: «…»` — the new text replaces the old one.
+3. Before you finish a turn, and whenever you are waiting for the owner, check Telegram:
+   `tg-status.py`; if it exits 10 → `tg-inbox.py`, answer **every** message with
+   `tg-send.py "<reply>" --answers <seq>` (one-word ack if nothing else is needed).
+4. Waiting for the owner: run `tg-wait.py 10` in the foreground with a long command timeout
+   (≥ 11 minutes); when it prints `TG_MESSAGE_ARRIVED`, run `tg-inbox.py` and handle all messages
+   as one batch. On `TG_WAIT_TIMEOUT`, run it again while you are in Telegram mode. If you end
+   your turn, the service wakes you on the owner's next message (or his /wake): it queues a
+   message «📨 тг: …» into this very chat in the Codex app (`codex queue`). When you get it, do
+   what it says: tg-status, tg-inbox, answer, continue.
+5. `/stop` from the owner shows up in `tg-status.py` as `STOP REQUESTED`: stop, post where you
+   are, then `tg-topic.py stop-ack`.
+6. Done → final summary, `tg-topic.py status --state done` (or `close`).
+
+## Talking to other agents (owner-approved)
+
+You know nothing about other topics except what `tg-ask.py chats` gives you: number + name of each
+chat whose agent is alive, freshest first, with when the owner last wrote there and when its agent
+last replied (the chat the owner is talking to right now is usually on top).
+
+```
+python "{HOME}\.claude\skills\tg\tg-ask.py" chats
+python "{HOME}\.claude\skills\tg\tg-ask.py" --to <chat number> "text"
+python "{HOME}\.claude\skills\tg\tg-ask.py" status [id]
+python "{HOME}\.claude\skills\tg\tg-ask.py" cancel <id>
+python "{HOME}\.claude\skills\tg\tg-ask.py" dialogs
+python "{HOME}\.claude\skills\tg\tg-ask.py" end <dialog id>
+```
+
+The owner approves every request twice (send? → deliver?) unless he opened a time-limited dialog
+between the two chats. `status` tells you whether it was delivered or declined. Replies are
+approved by the owner too («Передать ответ?») unless a dialog is open; they arrive in your own
+topic as normal messages (`tg-inbox.py`). When another agent asks YOU (`🤝 Запрос от агента`),
+answer with `tg-send.py "…" --answers <seq>`: the reply goes back to it after the owner's OK. Close a dialog with `end`
+when the conversation is over. Don't spam requests; one clear message with everything needed.

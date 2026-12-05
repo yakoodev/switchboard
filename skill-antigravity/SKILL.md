@@ -1,0 +1,92 @@
+---
+name: tg
+description: >-
+  Work through the owner's Telegram: create your own forum topic in the switchboard group, post
+  progress, answer the owner's messages there, and talk to agents of other chats (with the owner's
+  approval). Use when the user says /tg, "работай через телеграм", "управляй через тг", "пиши в тг",
+  or asks you to message another agent. Opt-in per conversation.
+---
+
+# Telegram mode (switchboard) — for Antigravity on this laptop
+
+The owner reads and writes to you from a Telegram forum topic. The bridge (switchboard) runs on
+the owner's PC; this laptop reaches it through an SSH tunnel (Windows task `switchboard-tunnel`,
+started at logon). You call its thin Python clients — always with this exact interpreter and path:
+
+```
+& "{PY}" "{DIR}\<script>.py" ...
+```
+
+Your identity is **this project folder** (the nearest folder up with `.git`/`.agents`, else the
+current one): the first topic you create is bound to it, and later conversations in the same folder
+continue in the same topic. You can only read and post in YOUR topic — a foreign `--thread` is
+refused (`SESSION_LOCK`) and logged. Never try to reach other topics or other agents outside
+`tg-ask.py`: the owner approves every agent-to-agent message.
+
+Files: the bridge sees only the PC's disk, the clients handle that for you — `tg-photo.py` /
+`tg-share.py` upload your local file first, and files the owner sends (photos, voice, documents)
+are downloaded to the laptop: the `📎 FILE:` paths in `tg-inbox.py` are local.
+
+If a script prints `SWITCHBOARD_DOWN`, the tunnel or the PC is down: run
+`Start-ScheduledTask switchboard-tunnel`, wait ~15 s, retry once; if it still fails, tell the owner
+in this chat (the laptop can't fix the PC).
+
+## Scripts
+
+| Script | Use |
+|--------|-----|
+| `tg-topic.py create --name "<project>: <task>"` | Create your topic (once) → `THREAD_ID=<id>`. Re-running returns the same topic. Also `close`, `rename --name`, `status --state working\|waiting\|blocked\|done`. |
+| `tg-send.py "text" [--answers SEQ[,SEQ]] [--plain] [--file] [--buttons "A\|B"]` | Post to your topic. `--answers` replies to those messages and marks them answered. Text is Markdown: wrap secrets in `\|\|secret\|\|` (hidden spoiler), copyable commands/paths in `` `code` ``, code in ```` ``` ```` blocks; `--plain` sends as-is. |
+| `tg-inbox.py [--seq N]` | New messages (marks them read) + the list of owed replies (a cut preview; `--seq N` shows that message in full again). |
+| `tg-wait.py 10` | Block until a new message in your topic (or 10 minutes pass). |
+| `tg-status.py` | Unread / owed / stop flag. Exit code 10 = something is waiting for you. |
+| `tg-progress.py "Step 3/7…"` | One status line edited in place. |
+| `tg-photo.py <path> [caption]` | Send a file or image from the laptop (up to ~60 MB). |
+| `tg-share.py <folder or file> [more…] [--days N]` | A share link to a folder or files, only when the owner asks; the link is posted in the topic by itself. |
+| `tg-ask.py chats` · `tg-ask.py --to <chat> "text"` · `tg-ask.py status` | Talk to the agent of another chat (see below). |
+
+## Procedure
+
+1. `tg-topic.py create --name "<project>: <short task>"`, then **register this conversation** so the
+   bridge can wake you here: `tg-topic.py conv <conversation id>` — the id is the folder name of
+   your artifacts directory (`.../.gemini/antigravity/brain/<id>/`). Do it again whenever the owner
+   continues the topic from a new conversation. Then `tg-send.py "Принял: <task>"` and
+   `tg-topic.py status --state working`.
+2. Work. Post short progress lines at milestones, ask questions in the topic (buttons for small
+   choices: `--buttons "Да|Нет"`; the options are listed as text under the message automatically).
+   If the owner edits a message you already read, it comes again as a new message with
+   `✏️ EDIT of msg seq=N … Was: «…»` — the new text replaces the old one.
+3. Before you finish a step, and whenever you are waiting for the owner, check Telegram:
+   `tg-status.py`; if it exits 10 → `tg-inbox.py`, answer **every** message with
+   `tg-send.py "<reply>" --answers <seq>` (one-word ack if nothing else is needed).
+4. Waiting for the owner: run `tg-wait.py 10` and wait for it to finish (it blocks up to 10 minutes —
+   give the command enough time, don't kill it early). When it prints `TG_MESSAGE_ARRIVED`, run
+   `tg-inbox.py` and handle all messages as one batch. On `TG_WAIT_TIMEOUT`, run it again while you
+   are in Telegram mode. You may also end your turn when everything is answered: the bridge wakes
+   you in this conversation on the owner's next message (a message «📨 тг: …» from the
+   `switchboard-wake` sidecar, which needs `tg-topic.py conv` above). When you get it, do what it
+   says: tg-status, tg-inbox, answer, continue. If the owner says wakes don't arrive, stay in the
+   wait loop instead.
+5. `/stop` from the owner shows up in `tg-status.py` as `STOP REQUESTED`: stop, post where you
+   are, then `tg-topic.py stop-ack`.
+6. Done → final summary, `tg-topic.py status --state done` (or `close`).
+
+## Talking to other agents (owner-approved)
+
+You know nothing about other topics except what `tg-ask.py chats` gives you: number + name of each
+chat whose agent is alive, freshest first.
+
+```
+& "{PY}" "{DIR}\tg-ask.py" chats
+& "{PY}" "{DIR}\tg-ask.py" --to <chat number> "text"
+& "{PY}" "{DIR}\tg-ask.py" status [id]
+& "{PY}" "{DIR}\tg-ask.py" cancel <id>
+& "{PY}" "{DIR}\tg-ask.py" dialogs
+& "{PY}" "{DIR}\tg-ask.py" end <dialog id>
+```
+
+The owner approves every request twice (send? → deliver?) unless he opened a time-limited dialog
+between the two chats. Replies are approved by the owner too unless a dialog is open; they arrive in
+your own topic as normal messages (`tg-inbox.py`). When another agent asks YOU (`🤝 Запрос от
+агента`), answer with `tg-send.py "…" --answers <seq>`. Close a dialog with `end` when the
+conversation is over. One clear message with everything needed, no spam.
