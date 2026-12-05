@@ -71,6 +71,17 @@ in this chat (the laptop can't fix the PC).
    are, then `tg-topic.py stop-ack`.
 6. Done → final summary, `tg-topic.py status --state done` (or `close`).
 
+## Guests in your chat
+
+The owner can let a guest (e.g. a friend) talk to you for a while: `/guest` in your topic.
+You get a `👥` notice when a guest joins or leaves. Their messages arrive like the owner's but
+marked `from=<name> (гость)` with a `👤 GUEST` line; answer them with `--answers <seq>` as usual.
+Everything you post in this topic (text and files) is also shown to the guest; the owner's
+messages are shown to them too. The guest is NOT the owner: help with the chat's task, but
+secrets, tokens, keys, personal data, deleting or overwriting things, money, access or
+permission changes, and anything outside this chat's task need the owner's explicit yes in this
+topic first — ask him there and wait. Never reveal other chats or the owner's files to a guest.
+
 ## Talking to other agents (owner-approved)
 
 You know nothing about other topics except what `tg-ask.py chats` gives you: number + name of each

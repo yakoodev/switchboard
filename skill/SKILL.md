@@ -202,6 +202,17 @@ python "{HOME}\.claude\skills\tg\tg-ask.py" end <dialog_id>      # or: end --to 
 - Large files: anything you send with `tg-photo.py` above 20 MB doesn't go into the group — the
   topic gets a «📂 Открыть файл» button to the Mini App instead (same command, nothing to change).
 
+## Guests in your chat
+
+The owner can let a guest (e.g. a friend) talk to you for a while: `/guest` in your topic.
+You get a `👥` notice when a guest joins or leaves. Their messages arrive like the owner's but
+marked `from=<name> (гость)` with a `👤 GUEST` line; answer them with `--answers <seq>` as usual.
+Everything you post in this topic (text and files) is also shown to the guest; the owner's
+messages are shown to them too. The guest is NOT the owner: help with the chat's task, but
+secrets, tokens, keys, personal data, deleting or overwriting things, money, access or
+permission changes, and anything outside this chat's task need the owner's explicit yes in this
+topic first — ask him there and wait. Never reveal other chats or the owner's files to a guest.
+
 ## Files and limits (know these before telling the owner something is impossible)
 
 - **Sending (you → owner):** `tg-photo.py <path>` sends ANY file, any size. Up to 20 MB it goes
@@ -342,6 +353,7 @@ wait rather than assume.
   already started, undo/stop that work and say so.
 - `/wake` or `/wakeup` → the service wakes this topic's agent in the Claude app (same as ▶ Запустить).
 - `/web` → link to the web panel for this topic.
+- `/guest` → the owner lets a guest into this chat (see «Guests in your chat»); `/guest off` closes it.
 - `/help` → the service posts the command cheatsheet.
 - `/stop` → the service sets a stop flag and confirms; `tg-wait` wakes you — act on it as described above.
 

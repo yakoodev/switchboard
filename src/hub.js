@@ -306,6 +306,7 @@ export function setBotUsername(u, mainApp = false) {
 function botIdentity() {
   if (!BOT_USERNAME) { const b = setting('bot_identity'); if (b) { BOT_USERNAME = b.username; BOT_MAIN_APP = !!b.mainApp; } }
 }
+export function botUsername() { botIdentity(); return BOT_USERNAME; }
 // Ссылка, открывающая пульт на нужном топике (и сообщении): Mini App, если заведён, иначе веб.
 export function panelLink(thread, msgId = null) {
   botIdentity();

@@ -8,6 +8,7 @@ import * as TG from './telegram.js';
 import * as H from './hub.js';
 import * as CX from './codex.js';
 import * as SH from './shares.js';
+import * as GU from './guests.js';
 import * as L from './log.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024;
@@ -62,9 +63,10 @@ export function senderName(u) {
   return ((u.first_name || '') + (u.last_name ? ' ' + u.last_name : '')).trim() || u.username || '';
 }
 
-export async function parseMessage(m, edited = false) {
+// uidPrefix — для лички гостя: номера сообщений там свои и не должны совпасть с файлами группы.
+export async function parseMessage(m, edited = false, uidPrefix = '') {
   const mid = m.message_id;
-  const uid = String(mid);
+  const uid = uidPrefix + String(mid);
   const thread = m.message_thread_id ?? '0';
   const caption = m.caption;
   const rec = { mid, thread_id: String(thread), from: senderName(m.from), ts: now() };
@@ -171,18 +173,18 @@ const isContent = (m) => ['text', 'photo', 'document', 'video', 'animation', 'vo
 export const COMMANDS = [
   ['wake', 'Разбудить агента этого топика в Claude app'], ['wakeup', 'То же, что /wake'], ['status', 'Непрочитано / без ответа / активность'],
   ['stop', 'Остановить текущую задачу агента'], ['web', 'Открыть пульт на этом топике'], ['delete', 'Отозвать сообщение (ответом на него)'],
-  ['limits', 'Лимиты агента этого топика (Claude или Codex)'], ['think', 'Режим размышления агента (Claude)'], ['model', 'Модель агента (Claude)'], ['share', 'Ссылка на файл (ответом на сообщение с файлом)'], ['ping', 'Жив ли сервис'], ['help', 'Список команд'],
+  ['limits', 'Лимиты агента этого топика (Claude или Codex)'], ['think', 'Режим размышления агента (Claude)'], ['model', 'Модель агента (Claude)'], ['share', 'Ссылка на файл (ответом на сообщение с файлом)'], ['guest', 'Пустить гостя в этот чат (ссылка) / закрыть'], ['ping', 'Жив ли сервис'], ['help', 'Список команд'],
 ];
 
 const HELP = '🤖 Команды:\n/ping — жив ли сервис\n/status — непрочитано / висит без ответа / последняя активность\n' +
   '/wake (/wakeup) — разбудить агента этого топика в Claude app\n/delete — отозвать сообщение: отправь реплаем на него\n' +
-  '/stop — остановить текущую задачу (агент свернётся на ближайшем шаге)\n/limits — лимиты агента этого топика (Claude или Codex) и его модель с размышлением\n/think — режим размышления агента: кнопками или /think high (low, medium, high, xhigh, max)\n/model — модель агента: кнопками или /model sonnet\n/share — ссылка на один файл без входа в пульт: ответом на сообщение с файлом (/share 1 — на сутки, по умолчанию 7 дней)\n/web — открыть пульт на этом топике\n/help — это сообщение';
+  '/stop — остановить текущую задачу (агент свернётся на ближайшем шаге)\n/limits — лимиты агента этого топика (Claude или Codex) и его модель с размышлением\n/think — режим размышления агента: кнопками или /think high (low, medium, high, xhigh, max)\n/model — модель агента: кнопками или /model sonnet\n/share — ссылка на один файл без входа в пульт: ответом на сообщение с файлом (/share 1 — на сутки, по умолчанию 7 дней)\n/guest — пустить гостя в этот чат: одноразовая ссылка для его лички с ботом (/guest off — закрыть всех гостей)\n/web — открыть пульт на этом топике\n/help — это сообщение';
 
 function controlCommand(text) {
   if (!text) return null;
   let t = text.trim().split(/\s+/)[0].toLowerCase();
   if (t.includes('@')) t = t.split('@')[0];
-  return { '/ping': 'ping', '/status': 'status', '/delete': 'delete', '/stop': 'stop', '/help': 'help', '/wake': 'wake', '/wakeup': 'wake', '/web': 'web', '/panel': 'web', '/limits': 'limits', '/usage': 'limits', '/share': 'share', '/think': 'think', '/effort': 'think', '/model': 'model' }[t] || null;
+  return { '/ping': 'ping', '/status': 'status', '/delete': 'delete', '/stop': 'stop', '/help': 'help', '/wake': 'wake', '/wakeup': 'wake', '/web': 'web', '/panel': 'web', '/limits': 'limits', '/usage': 'limits', '/share': 'share', '/think': 'think', '/effort': 'think', '/model': 'model', '/guest': 'guest', '/guests': 'guest' }[t] || null;
 }
 
 async function handleMessage(m, edited) {
@@ -283,6 +285,8 @@ async function handleCommand(cmd, m, thread) {
     const value = op === 'model' ? S.resolveModel(arg) : arg.toLowerCase();
     const r = S.sessionOp(thread, op, value, senderName(m.from));
     H.notice(thread, !r.ok ? `⚠️ ${r.error}` : `⏳ Меняю ${op === 'effort' ? 'размышление на ' + value : 'модель на ' + S.modelName(value)}…${r.warning ? ' ' + r.warning : ''}`, mid);
+  } else if (cmd === 'guest') {
+    GU.command(thread, m, senderName(m.from));
   } else if (cmd === 'web') {
     const link = H.panelLink(thread);
     if (link) H.sendText(thread, '📟 Пульт этого топика', { source: 'service', replyMid: mid, markup: { inline_keyboard: [[{ text: 'Открыть пульт', url: link }]] } });
@@ -378,6 +382,7 @@ async function handleCallback(cq) {
     shareFile(target.thread, target, SH.DEFAULT_DAYS, senderName(cq.from), msg.message_id);
     return ack('🔗 Ссылка готова');
   }
+  if (data.startsWith('gst:')) return ack(GU.handleCallback(cq, senderName(cq.from)));
   if (data.startsWith('dlg:end:')) {
     const r = commandHooks.endDialog ? commandHooks.endDialog(Number(data.slice(8)), `владелец (${senderName(cq.from)})`) : { error: 'нет модуля' };
     if (!r.error && cq.message?.message_id) TG.call('editMessageReplyMarkup', { chat_id: H.chat(), message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } }, { timeout: 15 }).catch(() => {});
@@ -438,7 +443,7 @@ async function flushAlbums(force = false) {
     }
     const first = items[0];
     const rec = { mid: first.message_id, thread_id: String(b.thread), from: senderName(first.from), kind: 'album', count: items.length,
-      files, caption, group: gid, ts: now(), text: (`[album: ${items.length} media] ` + caption).trim() };
+      files, caption, group: gid, mids: items.map((x) => x.message_id), ts: now(), text: (`[album: ${items.length} media] ` + caption).trim() };
     const seq = H.addInbound(rec, { source: 'tg', fromId: first.from?.id });
     L.info(`альбом seq=${seq} thread=${b.thread} items=${items.length}`);
   }
@@ -460,6 +465,12 @@ async function pollOnce() {
     maxId = Math.max(maxId, u.update_id);
     try {
       const cq = u.callback_query;
+      if (cq?.message?.chat?.type === 'private') {
+        // Кнопки в личке — только гостевые («Закончить»).
+        const text = GU.handleDmCallback(cq);
+        TG.call('answerCallbackQuery', { callback_query_id: cq.id, text }, { timeout: 15 }).catch(() => {});
+        continue;
+      }
       if (cq) {
         if (allowed.size && !allowed.has(cq.from?.id)) { L.info(`игнор кнопки от ${cq.from?.id}`); continue; }
         if (String(cq.message?.chat?.id) !== chat) continue;
@@ -468,6 +479,11 @@ async function pollOnce() {
         continue;
       }
       const m = u.message || u.edited_message;
+      if (m?.chat?.type === 'private') {
+        // Личка с ботом — гостевой доступ (правки там не передаём).
+        if (u.message) await GU.handleDm(m, { parse: (mm, pre) => parseMessage(mm, false, pre), transcribe, owners: allowed });
+        continue;
+      }
       if (!m || String(m.chat?.id) !== chat) continue;
       if (allowed.size && !allowed.has(m.from?.id)) {
         if (isContent(m)) L.info(`игнор сообщения от ${m.from?.id} (нет в allowlist)`);

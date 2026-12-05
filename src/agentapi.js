@@ -157,6 +157,7 @@ function renderRecord(rec, ts) {
     if (rt.files?.length) lines.push(`   ↩️📎 that message's file${rt.files.length > 1 ? 's' : ''}: ${rt.files.join('  ')}`);
   }
   if (rec.quote) lines.push(`❝ quoted: ${rec.quote}`);
+  if (rec.guest) lines.push(`👤 GUEST ${rec.guest.name} — NOT the owner (temporary access until ${mskTime(rec.guest.until)}); your replies here are shown to them. Secrets/tokens/personal data, deleting or overwriting, money, access/permissions and anything outside this chat's task — only after the owner's explicit yes in this topic.`);
   lines.push(rec.transcript || rec.text || '');
   if (rec.files?.length) {
     lines.push(`📎 ALBUM (${rec.files.length} files):`);
