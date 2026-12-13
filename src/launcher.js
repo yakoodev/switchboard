@@ -262,10 +262,16 @@ export function opReport(id, result) {
 export function dispatcherReport(id, result) {
   const w = q('SELECT * FROM wakes WHERE id=?').get(id);
   if (!w || !['running', 'pending'].includes(w.status)) return false;
+  // Диспетчер не шлёт дубль, если прежняя побудка ещё ждёт в очереди агента (он занят ходом) —
+  // это не ошибка: агент прочитает её, когда закончит ход.
+  const dup = /not re-sent|duplicate|still queued|already queued/i.test(result || '');
+  if (dup) result = `queued (${result.replace(/^error:\s*/i, '')})`;
   const ok = /^(delivered|queued)/i.test(result || '');
   q('UPDATE wakes SET status=?, dispatched=?, result=?, ended=? WHERE id=?').run(ok ? 'dispatched' : 'failed', now(), result, ok ? null : now(), id);
   L.info(`wake #${id} thread=${w.thread}: ${result}`);
-  if (ok) H.notice(w.thread, '📨 Разбудил агента в Claude app («тг: проверь топик»).');
+  if (dup) { if (w.trigger !== 'auto') H.notice(w.thread, '⏳ Агент занят ходом — побудка уже ждёт у него в очереди, прочитает, когда закончит.'); }
+  else if (ok && /^queued/i.test(result)) H.notice(w.thread, '⏳ Агент занят ходом — побудка встала к нему в очередь, прочитает, когда закончит.');
+  else if (ok) H.notice(w.thread, '📨 Разбудил агента в Claude app («тг: проверь топик»).');
   // Неудачу автозапуска в топик не пишем — только в лог и пульт; ручную (/wake, ▶) — пишем.
   else if (w.trigger !== 'auto') H.notice(w.thread, `⚠️ Не удалось разбудить агента: ${result}`);
   H.bus.emit('topic', w.thread);
@@ -331,7 +337,15 @@ export function deviceReport(dev, id, result) {
 export function activeWake(thread) {
   const w = q("SELECT * FROM wakes WHERE thread=? AND status IN ('pending','running','dispatched') ORDER BY id DESC LIMIT 1").get(thread);
   if (!w) return null;
-  if (w.status === 'dispatched' && now() - (w.dispatched || w.created) > 120) return null; // дошло — дальше агент сам
+  if (w.status === 'dispatched') {
+    const at = w.dispatched || w.created;
+    // «queued» — побудка ждёт в очереди занятого агента: новую не создаём, пока он не ожил
+    // (вызвал любой tg-скрипт) или не прошло 30 минут. Иначе — дошло, дальше агент сам.
+    if (/^queued/i.test(w.result || '')) {
+      const t = H.topic(thread);
+      if ((t?.last_agent || 0) > at || now() - at > WAKE_TTL) return null;
+    } else if (now() - at > 120) return null;
+  }
   if (w.mode === 'codex') return CX.codexRunning(thread) ? w : null;
   if (w.status === 'running' && now() - (w.dispatched || w.created) > 300) return null; // диспетчер взял и пропал
   if (w.status === 'pending' && now() - w.created > WAKE_TTL) {
