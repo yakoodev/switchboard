@@ -166,6 +166,13 @@ function renderRecord(rec, ts) {
     const meta = [rec.filename, rec.mime].filter(Boolean);
     lines.push(`📎 FILE: ${rec.file}${meta.length ? ` (${meta.join(', ')})` : ''}`);
   }
+  if (rec.sticker) {
+    const s = rec.sticker;
+    const bits = [s.type === 'static' ? 'обычный (картинка выше)' : `${s.type === 'animated' ? 'анимированный .tgs (Lottie)' : 'видео .webm'}; выше — превью-картинка`];
+    if (s.original) bits.push(`оригинал: ${s.original}`);
+    if (s.set_url) bits.push(`набор: ${s.set_url}`);
+    lines.push(`🎭 стикер ${s.emoji}: ${bits.join('; ')}`);
+  }
   if (rec.caption && rec.kind !== 'text') lines.push(`caption: ${rec.caption}`);
   if (rec.links?.length) {
     lines.push('🔗 links:');

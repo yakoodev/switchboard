@@ -138,7 +138,28 @@ export async function parseMessage(m, edited = false, uidPrefix = '') {
       return rec;
     }
   }
-  if (m.sticker) { rec.kind = 'sticker'; rec.text = `[sticker ${m.sticker.emoji || ''}]`.replace(' ]', ']'); return rec; }
+  if (m.sticker) {
+    // Обычный стикер — картинка .webp, её агент и пульт видят как фото. Анимированный (.tgs —
+    // Lottie) и видео (.webm) агент не откроет: в файл кладём превью-картинку, оригинал — рядом.
+    const s = m.sticker;
+    rec.kind = 'sticker';
+    rec.text = `[sticker ${s.emoji || ''}]`.replace(' ]', ']');
+    const type = s.is_animated ? 'animated' : s.is_video ? 'video' : 'static';
+    rec.sticker = { emoji: s.emoji || '', type };
+    if (s.set_name) { rec.sticker.set = s.set_name; rec.sticker.set_url = `https://t.me/addstickers/${s.set_name}`; }
+    if (type === 'static') await media(s, 'sticker');
+    else {
+      const [orig, note] = await grabMedia(s.file_id, 'sticker', uid, s.file_size);
+      if (orig) rec.sticker.original = orig;
+      const th = s.thumbnail || s.thumb;
+      if (th) {
+        const [p] = await grabMedia(th.file_id, 'sticker_preview', uid, th.file_size);
+        if (p) rec.file = p;
+      }
+      if (note && !rec.file) rec.download_note = note;
+    }
+    return rec;
+  }
   rec.kind = 'other';
   rec.text = '[unhandled message type]';
   return rec;
