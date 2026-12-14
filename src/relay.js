@@ -281,6 +281,13 @@ function deliver(id, who) {
     OB.enqueue({ thread: rl.to_thread, method: 'sendMessage', after: { type: 'web_mid', msg_id: m.id },
       params: { chat_id: H.chat(), message_thread_id: rl.to_thread, parse_mode: 'HTML', text: `🤝 <b>запрос от агента «${htmlEscape(from)}»</b> (#${id})\n${quote(rl.text)}` } });
   }
+  if (!rl.card_mid) {
+    // Ушёл без карточки (правило «всегда» или открытый диалог) — видимая копия и в чате
+    // отправителя, иначе владелец там видит только ответ, а сам запрос — нет.
+    const how = who === 'правило' ? 'по правилу «всегда», без подтверждения' : `в открытом диалоге (${who.replace(/^диалог /, '')}), без подтверждения`;
+    OB.enqueue({ thread: rl.from_thread, method: 'sendMessage',
+      params: { chat_id: H.chat(), message_thread_id: rl.from_thread, parse_mode: 'HTML', text: `🤝 <b>запрос агенту «${htmlEscape(name(rl.to_thread))}»</b> (#${id}, ${htmlEscape(how)})\n${quote(rl.text)}` } });
+  }
   // Ответ агента пойдёт реплаем на карточку «Принять?» в его чате.
   if (rl.accept_mid) q('UPDATE messages SET mid=? WHERE seq=?').run(rl.accept_mid, seq);
   q("UPDATE relays SET status='delivered', decided=?, decided_by=?, in_seq=? WHERE id=?").run(now(), who, seq, id);
