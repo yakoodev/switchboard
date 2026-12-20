@@ -3,22 +3,170 @@
 // codex://threads/wake/<чат> будит приложение, если оно было закрыто, — оно разберёт очередь.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { q, now, setting } from './db.js';
 import * as H from './hub.js';
 import * as L from './log.js';
 
-const running = new Map(); // thread -> child (пока codex queue работает)
+const running = new Map(); // thread -> true (пока codex queue работает)
 
 export const isCodex = (sid) => String(sid || '').startsWith('codex-');
 export const codexRunning = (thread) => running.has(Number(thread));
 
-function codexCli() {
+// Какой Codex запускать: сначала тот, что внутри Codex app (всегда самый свежий — старый не знает
+// новых моделей), затем его копия в LocalAppData, затем npm-пакет. → [программа, первые аргументы]
+let appBin = null;
+async function codexBin() {
   const custom = setting('codex_js', null);
-  if (custom) return custom;
-  const npm = process.env.APPDATA ? path.join(process.env.APPDATA, 'npm') : null;
-  const js = npm && path.join(npm, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-  return js && fs.existsSync(js) ? js : null;
+  if (custom) return [process.execPath, [custom]];
+  if (!appBin || !fs.existsSync(appBin)) appBin = await findAppBin();
+  if (appBin) return [appBin, []];
+  const js = process.env.APPDATA && path.join(process.env.APPDATA, 'npm', 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+  if (js && fs.existsSync(js)) return [process.execPath, [js]];
+  throw new Error('не нашёл Codex (ни Codex app, ни npm @openai/codex)');
+}
+function findAppBin() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') return resolve(null);
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-AppxPackage OpenAI.Codex).InstallLocation'], { windowsHide: true, timeout: 20000 }, (e, out) => {
+      const dir = String(out || '').trim().split(/\r?\n/).pop();
+      const exe = dir && path.join(dir, 'app', 'resources', 'codex.exe');
+      if (exe && fs.existsSync(exe)) return resolve(exe);
+      try {
+        const root = path.join(process.env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
+        const all = fs.readdirSync(root).map((d) => path.join(root, d, 'codex.exe')).filter((f) => fs.existsSync(f));
+        resolve(all.sort((x, y) => fs.statSync(y).mtimeMs - fs.statSync(x).mtimeMs)[0] || null);
+      } catch { resolve(null); }
+    });
+  });
+}
+async function spawnCodex(args, stdio) {
+  const [bin, pre] = await codexBin();
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('CLAUDE_CODE_') || k.startsWith('CODEX_THREAD') || k === 'CODEX_SESSION_ID') delete env[k];
+  return spawn(bin, [...pre, ...args], { env, windowsHide: true, stdio });
+}
+
+// Короткий разговор с `codex app-server` (штатный протокол Codex): fn получает call(method, params).
+async function withServer(fn) {
+  const child = await spawnCodex(['app-server'], ['pipe', 'pipe', 'ignore']);
+  const wait = new Map();
+  let n = 0, buf = '', dead = null;
+  const die = (e) => { dead = e; for (const w of wait.values()) w.reject(e); wait.clear(); };
+  child.on('error', die);
+  child.on('exit', () => die(new Error('codex app-server закрылся')));
+  child.stdin.on('error', () => {});
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (c) => {
+    buf += c;
+    for (let i; (i = buf.indexOf('\n')) >= 0;) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      let m; try { m = JSON.parse(line); } catch { continue; }
+      const w = !m.method && wait.get(m.id);
+      if (!w) continue;
+      wait.delete(m.id);
+      if (m.error) w.reject(new Error(m.error.message || 'ошибка app-server')); else w.resolve(m.result);
+    }
+  });
+  const call = (method, params = {}) => new Promise((resolve, reject) => {
+    if (dead) return reject(dead);
+    const id = ++n;
+    wait.set(id, { resolve, reject });
+    child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+  });
+  const timer = setTimeout(() => die(new Error('codex app-server не ответил за 30 с')), 30000);
+  try {
+    await call('initialize', { clientInfo: { name: 'switchboard', version: '1' }, capabilities: { experimentalApi: true } });
+    child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
+    return await fn(call);
+  } finally { clearTimeout(timer); try { child.kill(); } catch {} }
+}
+
+// --- модель и размышление ---------------------------------------------------------------
+const threadId = (t) => String(t.session_id).slice('codex-'.length);
+export const DEFAULT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+// Только уровни, которые понимает и инструмент приложения (есть ещё служебные вроде persistent).
+const KNOWN_EFFORTS = [...DEFAULT_EFFORTS, 'ultra'];
+
+// Список моделей — у самого Codex (новые появляются сами), кэш на 10 минут.
+let modelsCache = { at: 0, list: [] };
+export const modelsCached = () => modelsCache.list;
+async function loadModels(call) {
+  const r = await call('model/list', {});
+  const list = (r.data || []).filter((m) => !m.hidden).map((m) => ({ id: m.model, name: m.displayName || m.model, efforts: (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort).filter((e) => KNOWN_EFFORTS.includes(e)) }));
+  if (list.length) modelsCache = { at: now(), list };
+  return modelsCache.list;
+}
+export async function codexModels() {
+  if (modelsCache.list.length && now() - modelsCache.at < 600) return modelsCache.list;
+  try { return await withServer(loadModels); } catch (e) { L.info(`codex: список моделей не получил: ${e.message}`); return modelsCache.list; }
+}
+export const effortsOf = (model) => { const e = modelsCache.list.find((m) => m.id === model)?.efforts; return e?.length ? e : DEFAULT_EFFORTS; };
+
+async function readInfo(call, id) {
+  const { thread } = await call('thread/read', { threadId: id, includeTurns: false });
+  return { model: thread.model, effort: thread.reasoningEffort };
+}
+const okLine = (i) => `ok model=${i.model || '?'} effort=${i.effort || '?'}`;
+
+// Узнать или сменить. Чат, закрытый в Codex app, переключаем сами. Открытый приложение держит
+// за собой (has an active writer), снаружи его настройки не меняются — тогда просим агента
+// этого чата: у него есть штатный инструмент приложения, который меняет модель и размышление.
+// report(результат) — один раз, когда смена подтвердилась или не вышла; asked() — попросили агента.
+export async function codexSession(t, op, value, report, asked) {
+  const id = threadId(t);
+  try {
+    let want = null, direct = null;
+    const info = await withServer(async (call) => {
+      const cur = await readInfo(call, id);
+      if (op === 'info') return cur;
+      const list = await loadModels(call);
+      want = { model: op === 'model' ? value : cur.model, effort: op === 'effort' ? value : cur.effort };
+      const m = list.find((x) => x.id === want.model);
+      if (op === 'model' && !m) throw new Error(`такой модели у Codex нет, есть: ${list.map((x) => x.id).join(', ')}`);
+      if (m?.efforts.length && !m.efforts.includes(want.effort)) {
+        if (op === 'effort') throw new Error(`у ${m.name} такого уровня нет, есть: ${m.efforts.join(', ')}`);
+        want.effort = m.efforts[m.efforts.length - 1]; // новая модель не умеет прежний уровень — её высший
+      }
+      if (cur.model === want.model && cur.effort === want.effort) return cur;
+      try {
+        await call('thread/resume', { threadId: id });
+        await call('thread/settings/update', { threadId: id, model: want.model, effort: want.effort });
+        await new Promise((r) => setTimeout(r, 1000));
+        direct = await readInfo(call, id);
+        return direct;
+      } catch (e) {
+        if (!/active writer/i.test(e.message)) throw e;
+        return null;
+      }
+    });
+    if (info) {
+      if (direct && (direct.model !== want.model || direct.effort !== want.effort)) throw new Error('Codex принял команду, но настройки не изменились');
+      return report(okLine(info));
+    }
+    await queueMessage(id, switchPrompt(t, id, want));
+    asked();
+    confirm(t, id, want, report);
+  } catch (e) { report(`error: ${e.message}`); }
+}
+
+function switchPrompt(t, id, want) {
+  const next = `📨 тг: настройки этого чата сменены (модель ${want.model}, размышление ${want.effort}). Проверь tg-status.py: если тебя ждут — ответь и продолжай работу, если нет — просто закончи ход.`;
+  return `⚙️ тг: владелец попросил в Telegram сменить настройки ЭТОГО чата: модель ${want.model}, размышление ${want.effort}. ` +
+    'Вызови инструмент Codex app send_message_to_thread (codex_app) один раз и больше ничего не делай:\n' +
+    `threadId: ${id} (это твой собственный чат)\nmodel: ${want.model}\nthinking: ${want.effort}\nprompt: ${next}\n` +
+    'После вызова сразу закончи ход. Если инструмент отказал или его нет — не обходи отказ, а напиши текст ошибки в свой топик через tg-send.py.';
+}
+
+// Агент мог быть занят ходом — ждём до получаса, сверяясь с настройками чата всё реже.
+const CHECKS = [15, 20, 30, 60, 120, 300, 600, 600];
+function confirm(t, id, want, report, i = 0) {
+  if (i >= CHECKS.length) return report('error: за полчаса настройки не изменились. Открой этот чат в Codex app: там может ждать запрос на разрешение');
+  setTimeout(async () => {
+    const cur = await withServer((call) => readInfo(call, id)).catch(() => null);
+    if (cur && cur.model === want.model && cur.effort === want.effort) return report(okLine(cur));
+    confirm(t, id, want, report, i + 1);
+  }, CHECKS[i] * 1000).unref?.();
 }
 
 export function codexPrompt(t) {
@@ -39,30 +187,7 @@ function finish(t, wakeId, ok, result) {
 
 // Лимиты Codex — живые, у `codex app-server` (account/rateLimits/read), кэш на минуту.
 let limitsCache = null;
-function readLimits() {
-  const cli = codexCli();
-  if (!cli) return Promise.reject(new Error('не нашёл Codex CLI (npm @openai/codex)'));
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, 'app-server'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
-    const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('codex app-server не ответил за 20 с')); }, 20000);
-    const send = (o) => child.stdin.write(JSON.stringify(o) + String.fromCharCode(10));
-    let buf = '';
-    child.stdout.on('data', (c) => {
-      buf += c;
-      for (let i; (i = buf.indexOf(String.fromCharCode(10))) >= 0;) {
-        const line = buf.slice(0, i); buf = buf.slice(i + 1);
-        let m; try { m = JSON.parse(line); } catch { continue; }
-        if (m.id === 1) { send({ method: 'initialized' }); send({ id: 2, method: 'account/rateLimits/read' }); }
-        if (m.id === 2) {
-          clearTimeout(timer); try { child.kill(); } catch {}
-          if (m.error) reject(new Error(m.error.message || 'ошибка app-server')); else resolve(m.result);
-        }
-      }
-    });
-    child.on('error', (e) => { clearTimeout(timer); reject(e); });
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'switchboard', version: '1' } } });
-  });
-}
+const readLimits = () => withServer((call) => call('account/rateLimits/read'));
 
 export async function codexLimitsText() {
   let r;
@@ -85,32 +210,32 @@ export async function codexLimitsText() {
   return lines.join(String.fromCharCode(10));
 }
 
-export function codexWake(t, wakeId) {
-  const id = String(t.session_id).slice('codex-'.length);
-  const cli = codexCli();
-  if (!cli) return { ok: false, error: 'не нашёл Codex CLI (npm @openai/codex)' };
-  const env = { ...process.env };
-  for (const k of Object.keys(env)) if (k.startsWith('CLAUDE_CODE_') || k.startsWith('CODEX_THREAD') || k === 'CODEX_SESSION_ID') delete env[k];
-  let child;
-  try {
-    child = spawn(process.execPath, [cli, 'queue', '--thread', id, '--message', codexPrompt(t)], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (e) { return { ok: false, error: `не запустился codex: ${e.message}` }; }
-  running.set(t.thread, child);
-  q("UPDATE wakes SET status='running', dispatched=?, pid=? WHERE id=?").run(now(), child.pid || null, wakeId);
+// Сообщение в очередь чата. Приложение могло быть закрыто — ссылка поднимет его и разберёт
+// очередь (если открыто — ничего не делает).
+async function queueMessage(id, text, onSpawn) {
+  const child = await spawnCodex(['queue', '--thread', id, '--message', text], ['ignore', 'pipe', 'pipe']);
+  onSpawn?.(child);
   let out = '';
   child.stdout.on('data', (c) => { out += c; });
   child.stderr.on('data', (c) => { out += c; });
   const timer = setTimeout(() => { try { child.kill(); } catch {} }, 60000);
-  child.on('exit', (code) => {
-    clearTimeout(timer);
-    const text = out.split(/\r?\n/).filter((l) => l && !/rmcp::/.test(l)).join(' ').slice(-400);
-    if (code !== 0 || !/Queued message/i.test(out)) return finish(t, wakeId, false, `error: codex queue: ${text || 'код ' + code}`);
-    // Приложение могло быть закрыто — ссылка поднимет его и разберёт очередь (если открыто — no-op).
-    try {
-      spawn('cmd.exe', ['/d', '/c', `start "" "codex://threads/wake/${id}"`],
-        { windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore', detached: true }).unref();
-    } catch {}
-    finish(t, wakeId, true, 'delivered: сообщение в очереди чата Codex app');
-  });
+  const code = await new Promise((resolve) => { child.on('error', (e) => { out += e.message; resolve(-1); }); child.on('close', resolve); });
+  clearTimeout(timer);
+  if (code !== 0 || !/Queued message/i.test(out)) {
+    const why = out.split(/\r?\n/).filter((l) => l && !/rmcp::/.test(l)).join(' ').slice(-400);
+    throw new Error(`codex queue: ${why || 'код ' + code}`);
+  }
+  try {
+    spawn('cmd.exe', ['/d', '/c', `start "" "codex://threads/wake/${id}"`],
+      { windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore', detached: true }).unref();
+  } catch {}
+}
+
+export function codexWake(t, wakeId) {
+  running.set(t.thread, true);
+  q("UPDATE wakes SET status='running', dispatched=? WHERE id=?").run(now(), wakeId);
+  queueMessage(threadId(t), codexPrompt(t), (child) => q('UPDATE wakes SET pid=? WHERE id=?').run(child.pid || null, wakeId))
+    .then(() => finish(t, wakeId, true, 'delivered: сообщение в очереди чата Codex app'))
+    .catch((e) => finish(t, wakeId, false, `error: ${e.message}`));
   return { ok: true, runId: wakeId };
 }

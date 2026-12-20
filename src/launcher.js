@@ -192,12 +192,16 @@ export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const MODELS = [['claude-opus-5-5', 'Opus 5.5'], ['claude-fable-5-2', 'Fable 5.2'], ['claude-sonnet-5-5', 'Sonnet 5.5'],
   ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-fable-5-1', 'Fable 5.1']];
 // claude-opus-4-8 → «Opus 4.8», если модели нет в кнопках.
-export const modelName = (id) => MODELS.find((m) => m[0] === id)?.[1]
+export const modelName = (id) => MODELS.find((m) => m[0] === id)?.[1] || CX.modelsCached().find((m) => m.id === id)?.name
   || (/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id || '') || []).slice(1).reduce((a, x, i) => (x == null ? a : i === 0 ? x[0].toUpperCase() + x.slice(1) : a + (i === 1 ? ' ' : '.') + x), '')
   || id || '?';
 // «opus» / «sonnet 5.5» / полный id → id модели.
-export const resolveModel = (s) => {
+export const resolveModel = (s, thread = null) => {
   const k = String(s || '').toLowerCase().replace(/\s+/g, '');
+  if (thread != null && isCodexThread(thread)) { // «6.3-astra» / «astra» (самая новая) / полный id
+    const list = CX.modelsCached(), n = String(s || '').toLowerCase().trim().replace(/\s+/g, '-');
+    return (list.find((m) => m.id === n) || list.find((m) => m.id === 'gpt-' + n) || list.find((m) => m.id.endsWith('-' + n)))?.id || n;
+  }
   return MODELS.find((m) => m[0] === k || m[1].toLowerCase().replace(/\s+/g, '') === k || m[0].split('-')[1] === k)?.[0] || k;
 };
 export const sessionInfo = (thread) => setting(`session_info:${Number(thread)}`, null);
@@ -207,7 +211,7 @@ export function sessionOp(thread, op, value = null, byWhom = '', { notify = true
   const t = H.topic(thread);
   if (!t?.session_id) return { ok: false, error: 'к топику не привязана сессия' };
   if (t.device) return { ok: false, error: `агент на устройстве «${t.device}» — ${op === 'interrupt' ? 'прерывать' : 'менять модель'} его мост не умеет` };
-  if (CX.isCodex(t.session_id)) return { ok: false, error: op === 'interrupt' ? 'Codex-чат мост прерывать не умеет' : 'у Codex-чата модель и размышление через мост пока не меняются' };
+  if (CX.isCodex(t.session_id)) return codexOp(t, op, value, byWhom, notify, editMsg);
   const d = desktopFor(t.session_id);
   if (!d) return { ok: false, error: 'сессия этого топика не найдена в приложении Claude' };
   if (op === 'effort' && !EFFORTS.includes(value)) return { ok: false, error: `такого уровня нет, есть: ${EFFORTS.join(', ')}` };
@@ -222,6 +226,30 @@ export function sessionOp(thread, op, value = null, byWhom = '', { notify = true
   return { ok: true, id, warning };
 }
 
+// Codex: диспетчер не нужен, всё делает сам сервис (src/codex.js). Статус 'codex' — чтобы
+// задание не забрал диспетчер Claude.
+q("UPDATE session_ops SET status='failed', result='сервис перезапущен', ended=? WHERE status='codex'").run(now());
+function codexOp(t, op, value, byWhom, notify, editMsg) {
+  if (op === 'interrupt') return { ok: false, error: 'прервать ход Codex снаружи нельзя — приложение этого не даёт' };
+  // Одна смена за раз: вторая поверх незаконченной затёрла бы её значения.
+  const cur = q("SELECT * FROM session_ops WHERE thread=? AND op!='info' AND status='codex'").get(t.thread);
+  if (cur && op !== 'info') return cur.op === op && cur.value === value ? { ok: true, id: cur.id, dup: true } : { ok: false, error: 'прошлая смена ещё не закончилась, подожди её' };
+  const id = Number(q('INSERT INTO session_ops(thread, local_id, op, value, status, by_whom, notify, created, dispatched, edit_msg) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .run(t.thread, t.session_id, op, value, 'codex', byWhom || '', notify ? 1 : 0, now(), now(), editMsg).lastInsertRowid);
+  L.info(`session-op #${id} thread=${t.thread} ${op}${value ? '=' + value : ''} by=${byWhom} (codex)`);
+  CX.codexSession(t, op, value, (result) => opReport(id, result),
+    () => H.notice(t.thread, '⏳ Чат открыт в Codex app, снаружи его не переключить — попросил агента сделать это самому. Если он занят, сделает после текущего хода.'));
+  return { ok: true, id };
+}
+
+// Модели и уровни размышления для кнопок — свои у Claude и у Codex.
+const isCodexThread = (thread) => CX.isCodex(H.topic(Number(thread))?.session_id);
+export async function choices(thread, info) {
+  if (!isCodexThread(thread)) return { models: MODELS, efforts: EFFORTS };
+  const list = await CX.codexModels();
+  return { models: list.map((m) => [m.id, m.name]), efforts: CX.effortsOf(info?.model) };
+}
+
 export function pendingOps() {
   q("UPDATE session_ops SET status='pending' WHERE status='running' AND dispatched < ?").run(now() - 300);
   q("UPDATE session_ops SET status='failed', result='диспетчер не забрал задание за 30 минут', ended=? WHERE status='pending' AND created < ?").run(now(), now() - WAKE_TTL);
@@ -231,7 +259,7 @@ export function pendingOps() {
 // Диспетчер отчитался: «ok model=… effort=…» или «error: …».
 export function opReport(id, result) {
   const o = q('SELECT * FROM session_ops WHERE id=?').get(id);
-  if (!o || !['running', 'pending'].includes(o.status)) return false;
+  if (!o || !['running', 'pending', 'codex'].includes(o.status)) return false;
   result = String(result || '');
   const ok = /^ok\b/i.test(result);
   q('UPDATE session_ops SET status=?, result=?, ended=? WHERE id=?').run(ok ? 'done' : 'failed', result, now(), id);

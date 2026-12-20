@@ -59,6 +59,11 @@ disabled), rerun the same command with escalated permissions and ask the owner t
    your turn, the service wakes you on the owner's next message (or his /wake): it queues a
    message «📨 тг: …» into this very chat in the Codex app (`codex queue`). When you get it, do
    what it says: tg-status, tg-inbox, answer, continue.
+   A queued message «⚙️ тг: владелец попросил в Telegram сменить настройки ЭТОГО чата…» means the
+   owner pressed a model / reasoning button in Telegram. Call the Codex app tool
+   `send_message_to_thread` once with exactly the given values (the thread is your own chat) and end
+   the turn. This is the only case where you use that tool; never for another chat. If the tool
+   refuses, don't work around it: post the error in your topic.
 5. `/stop` from the owner shows up in `tg-status.py` as `STOP REQUESTED`: stop, post where you
    are, then `tg-topic.py stop-ack`.
 6. Done → final summary, `tg-topic.py status --state done` (or `close`).

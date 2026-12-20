@@ -194,12 +194,12 @@ const isContent = (m) => ['text', 'photo', 'document', 'video', 'animation', 'vo
 export const COMMANDS = [
   ['wake', 'Разбудить агента этого топика в Claude app'], ['wakeup', 'То же, что /wake'], ['status', 'Непрочитано / без ответа / активность'],
   ['stop', 'Остановить текущую задачу агента'], ['web', 'Открыть пульт на этом топике'], ['delete', 'Отозвать сообщение (ответом на него)'],
-  ['limits', 'Лимиты агента этого топика (Claude или Codex)'], ['think', 'Режим размышления агента (Claude)'], ['model', 'Модель агента (Claude)'], ['share', 'Ссылка на файл (ответом на сообщение с файлом)'], ['guest', 'Пустить гостя в этот чат (ссылка) / закрыть'], ['ping', 'Жив ли сервис'], ['help', 'Список команд'],
+  ['limits', 'Лимиты агента этого топика (Claude или Codex)'], ['think', 'Режим размышления агента'], ['model', 'Модель агента'], ['share', 'Ссылка на файл (ответом на сообщение с файлом)'], ['guest', 'Пустить гостя в этот чат (ссылка) / закрыть'], ['ping', 'Жив ли сервис'], ['help', 'Список команд'],
 ];
 
 const HELP = '🤖 Команды:\n/ping — жив ли сервис\n/status — непрочитано / висит без ответа / последняя активность\n' +
-  '/wake (/wakeup) — разбудить агента этого топика в Claude app\n/delete — отозвать сообщение: отправь реплаем на него\n' +
-  '/stop — остановить текущую задачу (агент свернётся на ближайшем шаге)\n/limits — лимиты агента этого топика (Claude или Codex) и его модель с размышлением\n/think — режим размышления агента: кнопками или /think high (low, medium, high, xhigh, max)\n/model — модель агента: кнопками или /model sonnet\n/share — ссылка на один файл без входа в пульт: ответом на сообщение с файлом (/share 1 — на сутки, по умолчанию 7 дней)\n/guest — пустить гостя в этот чат: одноразовая ссылка для его лички с ботом (/guest off — закрыть всех гостей)\n/web — открыть пульт на этом топике\n/help — это сообщение';
+  '/wake (/wakeup) — разбудить агента этого топика в Claude app или Codex app\n/delete — отозвать сообщение: отправь реплаем на него\n' +
+  '/stop — остановить текущую задачу (агент свернётся на ближайшем шаге)\n/limits — лимиты агента этого топика (Claude или Codex) и его модель с размышлением\n/think — режим размышления агента: кнопками или /think high (low, medium, high, xhigh, max; у Codex ещё ultra)\n/model — модель агента: кнопками или /model sonnet (у Codex — /model 6.2-sol)\n/share — ссылка на один файл без входа в пульт: ответом на сообщение с файлом (/share 1 — на сутки, по умолчанию 7 дней)\n/guest — пустить гостя в этот чат: одноразовая ссылка для его лички с ботом (/guest off — закрыть всех гостей)\n/web — открыть пульт на этом топике\n/help — это сообщение';
 
 function controlCommand(text) {
   if (!text) return null;
@@ -282,7 +282,7 @@ async function handleCommand(cmd, m, thread) {
     const codex = CX.isCodex(H.topic(thread)?.session_id);
     let text = codex ? await CX.codexLimitsText() : H.planUsageText();
     const S = commandHooks.session;
-    if (S && !codex) {
+    if (S) {
       // Модель и размышление знает только приложение — их читает диспетчер (секунды). Свежее
       // (до 10 минут) берём из памяти; иначе строку в этом же сообщении обновит его ответ.
       const info = S.sessionInfo(thread);
@@ -290,7 +290,7 @@ async function handleCommand(cmd, m, thread) {
       text += '\n\n' + (info ? `🧠 Этот чат: модель ${S.modelName(info.model)}, размышление ${info.effort || '?'} (на ${hhmm(info.at)} МСК)` : S.INFO_PENDING);
       // Сразу кнопки: сменить размышление и модель, ничего не набирая.
       text += '\n\nСменить размышление или модель:';
-      const s = H.sendText(thread, text, { source: 'service', replyMid: mid, markup: { inline_keyboard: sessionButtons(info) } });
+      const s = H.sendText(thread, text, { source: 'service', replyMid: mid, markup: { inline_keyboard: await sessionButtons(thread, info) } });
       if (stale) S.sessionOp(thread, 'info', null, '/limits', { notify: false, editMsg: s.msgId });
       return;
     }
@@ -299,11 +299,11 @@ async function handleCommand(cmd, m, thread) {
     const S = commandHooks.session;
     const op = cmd === 'think' ? 'effort' : 'model';
     if (!S) return H.notice(thread, '⚠️ модуль сессий не подключён', mid);
-    if (CX.isCodex(H.topic(thread)?.session_id)) return H.notice(thread, 'ℹ️ У Codex-чата модель и размышление через мост пока не меняются.', mid);
     if (H.topic(thread)?.device) return H.notice(thread, `ℹ️ Агент этого топика — на устройстве «${H.topic(thread).device}»: модель и размышление меняются в самом приложении там.`, mid);
     const arg = (m.text || '').trim().split(/\s+/).slice(1).join(' ');
     if (!arg) return sessionPicker(thread, op, mid);
-    const value = op === 'model' ? S.resolveModel(arg) : arg.toLowerCase();
+    if (op === 'model') await S.choices(thread, null); // подгрузить список моделей Codex
+    const value = op === 'model' ? S.resolveModel(arg, thread) : arg.toLowerCase();
     const r = S.sessionOp(thread, op, value, senderName(m.from));
     H.notice(thread, !r.ok ? `⚠️ ${r.error}` : `⏳ Меняю ${op === 'effort' ? 'размышление на ' + value : 'модель на ' + S.modelName(value)}…${r.warning ? ' ' + r.warning : ''}`, mid);
   } else if (cmd === 'guest') {
@@ -318,21 +318,22 @@ async function handleCommand(cmd, m, thread) {
 const hhmm = (ts) => new Date(ts * 1000).toLocaleTimeString('ru', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
 
 // Кнопки: первый ряд — уровни размышления, дальше по две модели в ряд; текущие отмечены «•».
-function sessionButtons(info) {
+async function sessionButtons(thread, info) {
   const S = commandHooks.session;
   const mark = (on, t) => (on ? '• ' : '') + t;
-  const models = S.MODELS.map(([id, name]) => ({ text: mark(info?.model === id, name), callback_data: 'mdl:' + id }));
-  return [S.EFFORTS.map((e) => ({ text: mark(info?.effort === e, e), callback_data: 'eff:' + e })),
+  const c = await S.choices(thread, info);
+  const models = c.models.map(([id, name]) => ({ text: mark(info?.model === id, name), callback_data: 'mdl:' + id }));
+  return [c.efforts.map((e) => ({ text: mark(info?.effort === e, e), callback_data: 'eff:' + e })),
     ...Array.from({ length: Math.ceil(models.length / 2) }, (_, i) => models.slice(i * 2, i * 2 + 2))];
 }
 
 // /think, /model без аргумента: текущее значение и кнопки выбора. Неизвестное или старше
 // 10 минут — заодно попросим диспетчера узнать (ответ придёт отдельным сообщением).
-function sessionPicker(thread, op, replyMid) {
+async function sessionPicker(thread, op, replyMid) {
   const S = commandHooks.session;
   const info = S.sessionInfo(thread);
   const cur = info ? (op === 'effort' ? info.effort : S.modelName(info.model)) : null;
-  const all = sessionButtons(info);
+  const all = await sessionButtons(thread, info);
   const kb = op === 'effort' ? all.slice(0, 1) : all.slice(1);
   H.sendText(thread, `${op === 'effort' ? '🧠 Размышление' : '🤖 Модель'} этого чата: ${cur || 'пока не знаю, сейчас узнаю'}${info ? ` (на ${hhmm(info.at)} МСК)` : ''}. Выбери:`,
     { source: 'service', replyMid, markup: { inline_keyboard: kb } });
@@ -415,7 +416,7 @@ async function handleCallback(cq) {
     const r = S ? S.sessionOp(thread, op, value, senderName(cq.from)) : { ok: false, error: 'модуль сессий не подключён' };
     // Меню с кнопками не трогаем (можно нажать ещё раз), «меняю…» — отдельным ответом.
     if (r.ok && !r.dup) H.notice(thread, `⏳ Меняю ${op === 'effort' ? 'размышление на ' + value : 'модель на ' + S.modelName(value)} (${senderName(cq.from)})…${r.warning ? ' ' + r.warning : ''}`, msg.message_id);
-    return ack(r.ok ? '⏳ Передал диспетчеру' : `⚠️ ${r.error}`.slice(0, 190));
+    return ack(r.ok ? '⏳ Меняю' : `⚠️ ${r.error}`.slice(0, 190));
   }
   if (data.startsWith('wake:')) {
     const r = commandHooks.wake ? await commandHooks.wake(parseInt(data.slice(5), 10), senderName(cq.from) + ' (кнопка)') : { ok: false, error: 'нет лаунчера' };
