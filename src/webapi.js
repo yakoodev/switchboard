@@ -17,6 +17,7 @@ import * as A from './auth.js';
 import { htmlEscape } from './format.js';
 import * as RL from './relay.js';
 import * as G from './groups.js';
+import * as GR from './graph.js';
 import * as SH from './shares.js';
 import * as L from './log.js';
 
@@ -296,10 +297,17 @@ export async function handle(req, url, body, who) {
     LA.resetDispatcher();
     return { ok: true };
   }
-  if (p === '/api/admin/relay-rules' && req.method === 'PUT') { RL.saveRules(body.rules); return { rules: RL.rules() }; }
+  if (p === '/api/graph') return GR.graph(Number(url.searchParams.get('days')) || 0);
+  if ((r = m(/^\/api\/graph\/(-?\d+)\/(-?\d+)$/))) return GR.pair(+r[1], +r[2]);
 
   // --- админка: только вход по паролю или пользователь Telegram из allowlist ---
   if (p.startsWith('/api/admin/') && !A.isAdmin(who)) throw httpErr(403, 'админка доступна только администратору');
+  if (p === '/api/admin/relay-rules' && req.method === 'PUT') { RL.saveRules(body.rules); return { rules: RL.rules() }; }
+  if (p === '/api/admin/pair-rule' && req.method === 'POST') {
+    const d = GR.setPairRule(Number(body.from), Number(body.to), body.action || null);
+    if (d.error) throw httpErr(400, d.error);
+    return GR.pair(Number(body.from), Number(body.to));
+  }
   if (p === '/api/admin/groups' && req.method === 'POST') {
     const by = who.name || 'веб', { act, id, thread, name, on, kind } = body;
     const d = act === 'create' ? G.create(name, [], by) : act === 'rename' ? G.rename(id, name) : act === 'remove' ? G.remove(id, by)

@@ -33,6 +33,7 @@ CREATE INDEX IF NOT EXISTS conf_messages_conf ON conf_messages(conf_id, id);
 `);
 
 try { db.exec("ALTER TABLE confs ADD COLUMN kind TEXT DEFAULT 'conf'"); } catch {}
+try { db.exec('ALTER TABLE conf_messages ADD COLUMN woke TEXT'); } catch {} // кого разбудило — для графа
 
 const LIMIT = () => Math.max(2, Number(setting('conf_limit', 20)));
 const MAX_MEMBERS = 10, MAX_OPEN = 3, MAX_TEXT = 12000;
@@ -215,6 +216,7 @@ function post(c, thread, text, { who = null, files = [], wake = [], all = false,
   }
   q('INSERT INTO conf_messages(conf_id, thread, who, text, files, msg_id, ts) VALUES(?,?,?,?,?,?,?)').run(c.id, thread, name, text, JSON.stringify(files), msgId, now());
   const woken = members(c.id).filter((m) => m.thread !== thread && (all || wake.includes(m.thread)) && (!isChannel(c) || (RL.agentAlive(H.topic(m.thread)) && (!thread || RL.policy(thread, m.thread).action !== 'deny'))));
+  q('UPDATE conf_messages SET woke=? WHERE id=(SELECT MAX(id) FROM conf_messages WHERE conf_id=?)').run(woken.length ? JSON.stringify(woken.map((m) => m.thread)) : null, c.id);
   for (const m of woken) deliver(c, m);
   if (thread) q('UPDATE conf_members SET held=0 WHERE conf_id=? AND thread=?').run(c.id, thread);
   H.bus.emit('conf', c.id);

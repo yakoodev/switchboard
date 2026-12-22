@@ -36,6 +36,7 @@ const svg = {
   file: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/></svg>',
   x: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>',
+  graph: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="8" r="2.5"/><circle cx="11" cy="19" r="2.5"/><path d="M7.4 6.4l9.1 1.2M6 8.3l4 8.4M17.5 10l-5 7"/></svg>',
   gallery: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>',
 };
 
@@ -283,6 +284,7 @@ function curRoute() {
   let m;
   if ((m = hsh.match(/^\/t\/(-?\d+)(?:\/m\/(\d+))?/))) return { name: 'chat', thread: +m[1], focus: m[2] ? +m[2] : null };
   if (hsh.startsWith('/admin')) return { name: 'admin' };
+  if (hsh.startsWith('/graph')) return { name: 'graph' };
   return { name: 'list' };
 }
 window.addEventListener('hashchange', route);
@@ -295,6 +297,7 @@ function route() {
   }
   if (r.name === 'chat') return renderChat(r.thread, r.focus);
   if (r.name === 'admin') return renderAdmin();
+  if (r.name === 'graph') return renderGraph();
   renderList();
 }
 
@@ -306,6 +309,7 @@ function renderList() {
   $app.innerHTML = h`<header class="bar">
       <h1>Пульт агентов<span class="sub" id="disp"></span></h1>
       <button class="icon-btn" id="reload" aria-label="Обновить">${raw(svg.refresh)}</button>
+      <a class="icon-btn" href="#/graph" aria-label="Кто с кем общается">${raw(svg.graph)}</a>
       <a class="icon-btn" href="#/admin" aria-label="Админка">${raw(svg.gear)}</a>
     </header>
     <div class="filters" role="toolbar">${raw(FILTERS.map(([k, l]) => `<button class="chip" data-f="${k}" aria-pressed="${S.filter === k}">${l}</button>`).join(''))}</div>
@@ -903,6 +907,159 @@ function messageMenu(m) {
   }
   if (m.text) items.push({ label: '📋 Скопировать текст', run: () => navigator.clipboard?.writeText((m.text || '').replace(/<[^>]+>/g, '')).then(() => toast('Скопировано')) });
   sheet('', items);
+}
+
+// --- граф: кто с кем общается ------------------------------------------------------------
+// Кружок — чат, линия — пара, толщина — сколько сообщений дошло. Цвет — группа (места закреплены
+// за группами по порядку создания). Под графом тот же список строками: на телефоне так проще попасть.
+const GRAPH_DAYS = [[7, '7 дней'], [14, '14 дней'], [30, '30 дней'], [0, 'Всё время']];
+const GRAPH_SLOTS = 6;
+const shortName = (s, n = 15) => { const t = String(s).replace(/^[^\p{L}\p{N}]+/u, '').split(':')[0].trim() || String(s); const a = [...t]; return a.length > n ? a.slice(0, n - 1).join('').trimEnd() + '…' : t; };
+
+// Одинаковое начало («storeforge: …» у нескольких чатов) — короткое имя остаётся у самого активного, остальных
+// подписываем тем, что после двоеточия.
+function graphNames(nodes) {
+  const n = new Map();
+  for (const x of [...nodes].sort((a, b) => b.count - a.count)) { const k = shortName(x.name, 99); if (!n.has(k)) n.set(k, x.thread); }
+  return new Map(nodes.map((x) => { const tail = String(x.name).split(':').slice(1).join(':').trim(); return [x.thread, n.get(shortName(x.name, 99)) !== x.thread && tail ? tail : shortName(x.name, 99)]; }));
+}
+const cutText = (s, n) => { const a = [...String(s)]; return a.length > n ? a.slice(0, n - 1).join('').trimEnd() + '…' : a.join(''); };
+
+async function renderGraph() {
+  document.title = 'Кто с кем общается · Switchboard';
+  const days = Number(load('graphDays', 14));
+  $app.innerHTML = h`<header class="bar">
+      ${raw(inTelegram ? '' : `<a class="icon-btn" href="#/" aria-label="Назад">${svg.back}</a>`)}
+      <h1>Кто с кем общается</h1>
+    </header>
+    <div class="filters" role="toolbar" aria-label="Период">${raw(GRAPH_DAYS.map(([d, l]) => `<button class="chip" data-d="${d}" aria-pressed="${d === days}">${l}</button>`).join(''))}</div>
+    <div class="graph-page" id="graph"><div class="empty">Загрузка…</div></div>`;
+  $app.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => { save('graphDays', +b.dataset.d); renderGraph(); });
+  try {
+    const g = await api(`/api/graph?days=${days}`);
+    if (curRoute().name === 'graph') { S.graph = g; S.graphSel = null; S.graphNames = graphNames(g.nodes); drawGraph(); }
+  } catch (e) { const el = document.getElementById('graph'); if (el) el.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+}
+
+// Раскладка: пружины по линиям, отталкивание, затем раздвигаем прямоугольники «кружок + подпись».
+// Без случайности: те же данные дают ту же картину.
+function layoutGraph(g, W, H0) {
+  const N = g.nodes.length, max = Math.max(1, ...g.nodes.map((n) => n.count));
+  const ps = g.nodes.map((n, i) => {
+    const ang = (i / N) * Math.PI * 2, label = cutText(S.graphNames.get(n.thread), 15);
+    return { ...n, label, r: 7 + 9 * Math.sqrt(n.count / max), hw: Math.max(20, [...label].length * 3.5 + 5), x: W / 2 + Math.cos(ang) * W * 0.36, y: H0 / 2 + Math.sin(ang) * H0 * 0.36 };
+  });
+  const by = new Map(ps.map((p) => [p.thread, p])), lmax = Math.max(1, ...g.links.map((l) => l.n)), k = Math.sqrt((W * H0) / Math.max(1, N)) * 0.8;
+  for (let s = 0; s < 420; s++) {
+    const cool = 1 - s / 420;
+    for (const p of ps) { p.dx = (W / 2 - p.x) * 0.02; p.dy = (H0 / 2 - p.y) * 0.02; }
+    for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+      const a = ps[i], b = ps[j]; let x = a.x - b.x, y = a.y - b.y; if (!x && !y) x = 0.1 * (j - i);
+      const d2 = Math.max(60, x * x + y * y), f = (k * k) / d2;
+      a.dx += x * f * 0.12; a.dy += y * f * 0.12; b.dx -= x * f * 0.12; b.dy -= y * f * 0.12;
+    }
+    for (const l of g.links) {
+      const a = by.get(l.a), b = by.get(l.b), x = b.x - a.x, y = b.y - a.y, d = Math.hypot(x, y) || 1, f = ((d - k * 0.9) / d) * (0.03 + 0.05 * Math.sqrt(l.n / lmax));
+      a.dx += x * f; a.dy += y * f; b.dx -= x * f; b.dy -= y * f;
+    }
+    for (const p of ps) { const d = Math.hypot(p.dx, p.dy) || 1, st = Math.min(d, 2 + 22 * cool); p.x += (p.dx / d) * st; p.y += (p.dy / d) * st; }
+  }
+  // Вписываем в рамку целиком (а не прижимаем к краям), потом разводим наложения.
+  const fit = (key, lo, hi) => { const v = ps.map((p) => p[key]), a = Math.min(...v), b = Math.max(...v); for (const p of ps) p[key] = b - a < 1 ? (lo + hi) / 2 : lo + ((p[key] - a) / (b - a)) * (hi - lo); };
+  fit('x', 50, W - 50); fit('y', 26, H0 - 38);
+  for (let s = 0; s < 200; s++) {
+    for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+      const a = ps[i], b = ps[j], ox = a.hw + b.hw + 4 - Math.abs(a.x - b.x), oy = (a.r + b.r) + 24 - Math.abs(a.y - b.y);
+      if (ox <= 0 || oy <= 0) continue;
+      if (ox < oy) { const m = (ox / 2) * (a.x < b.x ? -1 : 1); a.x += m; b.x -= m; } else { const m = (oy / 2) * (a.y < b.y ? -1 : 1); a.y += m; b.y -= m; }
+    }
+    for (const p of ps) { p.x = Math.min(W - p.hw - 2, Math.max(p.hw + 2, p.x)); p.y = Math.min(H0 - p.r - 22, Math.max(p.r + 6, p.y)); }
+  }
+  return { ps, by, lmax };
+}
+
+function drawGraph() {
+  const el = document.getElementById('graph'), g = S.graph;
+  if (!el || !g) return;
+  if (!g.links.length) { el.innerHTML = '<div class="empty">За это время агенты друг другу не писали.</div>'; return; }
+  const W = Math.max(300, Math.min(el.clientWidth - 24, 836)), H0 = Math.round(Math.max(W < 500 ? 400 : 420, Math.min(760, g.nodes.length * (W < 500 ? 27 : 20))));
+  const slot = (id) => { const i = g.groups.findIndex((x) => x.id === id); return i >= 0 && i < GRAPH_SLOTS ? i + 1 : 0; };
+  const { ps, by, lmax } = layoutGraph(g, W, H0);
+  const common = (a, b) => a.groups.find((x) => b.groups.includes(x));
+  const f = (n) => n.toFixed(1);
+  el.innerHTML = `<div class="graph-box"><svg id="gsvg" viewBox="0 0 ${W} ${H0}" width="${W}" height="${H0}" role="group" aria-label="Граф общения агентов: ${g.nodes.length} чатов, ${g.links.length} пар">
+      ${g.links.slice().reverse().map((l) => { const a = by.get(l.a), b = by.get(l.b), c = common(a, b); const at = `x1="${f(a.x)}" y1="${f(a.y)}" x2="${f(b.x)}" y2="${f(b.y)}"`;
+        return `<g class="g-link" data-l="${l.a}:${l.b}"><line class="hit" ${at}/><line class="ln ${c ? 'gs' + slot(c) : ''}" ${at} stroke-width="${f(1.5 + 8 * Math.sqrt(l.n / lmax))}"/></g>`; }).join('')}
+      ${ps.map((p) => `<g class="g-node ${p.alive ? '' : 'gone'}" data-n="${p.thread}" tabindex="0" role="button" aria-label="${esc(p.name)}, сообщений: ${p.count}"><circle class="hit" cx="${f(p.x)}" cy="${f(p.y)}" r="${f(Math.max(20, p.r + 6))}"/>
+        <circle class="dot gs${slot(p.groups[0])}" cx="${f(p.x)}" cy="${f(p.y)}" r="${f(p.r)}"/><text x="${f(p.x)}" y="${f(p.y + p.r + 13)}" text-anchor="middle">${esc(p.label)}</text></g>`).join('')}
+    </svg><div class="graph-tip" id="gtip" hidden></div></div>
+    <div class="graph-legend">${g.groups.filter((x) => g.nodes.some((n) => n.groups.includes(x.id))).map((x) => `<span><i class="gs${slot(x.id)}"></i>${esc(x.name)}</span>`).join('')}<span><i class="gs0"></i>без группы</span>${g.nodes.some((n) => !n.alive) ? '<span><i class="gone"></i>не на связи</span>' : ''}<span class="muted">толще линия — чаще пишут</span></div>
+    <div id="glist"></div>
+    ${g.silent.length ? `<p class="muted graph-note">Живые, но ни с кем не переписывались: ${g.silent.map((x) => esc(shortName(x.name, 30))).join(', ')}.</p>` : ''}
+    <p class="muted graph-note">Группы, доверие и пауза — в <a href="#/admin" id="gadmin">админке, вкладка «Агенты»</a>.</p>`;
+  document.getElementById('gadmin').onclick = () => { S.adminTab = 'agents'; save('adminTab', 'agents'); };
+  const box = document.getElementById('gsvg'), tip = document.getElementById('gtip');
+  const pick = (t) => { S.graphSel = S.graphSel === t ? null : t; haptic(); graphSelect(); };
+  box.onclick = (e) => {
+    const n = e.target.closest('[data-n]'), l = e.target.closest('[data-l]');
+    if (n) pick(+n.dataset.n); else if (l) pairSheet(...l.dataset.l.split(':').map(Number)); else if (S.graphSel) pick(S.graphSel);
+  };
+  box.onkeydown = (e) => { const n = e.target.closest('[data-n]'); if (n && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pick(+n.dataset.n); } };
+  box.onpointermove = (e) => {
+    if (e.pointerType !== 'mouse') return;
+    const n = e.target.closest('[data-n]'), l = e.target.closest('[data-l]');
+    if (!n && !l) { tip.hidden = true; return; }
+    if (n) { const p = by.get(+n.dataset.n); tip.textContent = `${p.name} · ${p.count} сообщ.${p.alive ? '' : ' · не на связи'}`; }
+    else { const x = g.links.find((y) => `${y.a}:${y.b}` === l.dataset.l); tip.textContent = `${cutText(S.graphNames.get(x.a), 24)} ↔ ${cutText(S.graphNames.get(x.b), 24)} · ${x.n} сообщ.`; }
+    tip.hidden = false;
+    const r = box.getBoundingClientRect(), left = e.clientX - r.left;
+    tip.style.left = Math.max(0, Math.min(r.width - tip.offsetWidth, left - tip.offsetWidth / 2)) + 'px';
+    tip.style.top = Math.max(0, e.clientY - r.top - tip.offsetHeight - 12) + 'px';
+  };
+  box.onpointerleave = () => { tip.hidden = true; };
+  graphSelect();
+}
+
+// Выбран чат — остальное бледнеет, список ниже показывает только его пары.
+function graphSelect() {
+  const g = S.graph, sel = S.graphSel, svgEl = document.getElementById('gsvg'), list = document.getElementById('glist');
+  if (!svgEl || !list) return;
+  const near = new Set(g.links.filter((l) => l.a === sel || l.b === sel).flatMap((l) => [l.a, l.b]));
+  svgEl.classList.toggle('picked', !!sel);
+  svgEl.querySelectorAll('[data-n]').forEach((n) => { n.classList.toggle('on', near.has(+n.dataset.n)); n.classList.toggle('me', +n.dataset.n === sel); n.setAttribute('aria-pressed', +n.dataset.n === sel); });
+  svgEl.querySelectorAll('[data-l]').forEach((l) => l.classList.toggle('on', l.dataset.l.split(':').includes(String(sel))));
+  const nm = S.graphNames, full = new Map(g.nodes.map((n) => [n.thread, n.name]));
+  const links = sel ? g.links.filter((l) => l.a === sel || l.b === sel) : g.links;
+  const row = (l) => { const [x, y] = l.b === sel ? [l.b, l.a] : [l.a, l.b]; return `<button class="graph-row" data-p="${l.a}:${l.b}"><span class="grow">${sel ? esc(cutText(nm.get(y), 60)) : `${esc(cutText(nm.get(x), 26))} ↔ ${esc(cutText(nm.get(y), 26))}`}</span><b>${l.n}</b><span class="muted">${esc(ago(l.last))}</span></button>`; };
+  const cut = sel || S.graphAll ? links : links.slice(0, 10);
+  list.innerHTML = `<div class="graph-list-head"><h4>${sel ? esc(full.get(sel)) : 'Пары'}</h4>${sel ? `<a class="btn" href="#/t/${sel}">Открыть чат</a>` : ''}</div>
+    <div class="graph-rows">${cut.map(row).join('')}</div>${links.length > cut.length ? `<button class="btn" id="gmore">Показать все ${links.length}</button>` : ''}`;
+  list.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => pairSheet(...b.dataset.p.split(':').map(Number)));
+  const more = document.getElementById('gmore');
+  if (more) more.onclick = () => { S.graphAll = true; graphSelect(); };
+}
+
+async function pairSheet(a, b) {
+  try { drawPair(await api(`/api/graph/${a}/${b}`)); } catch (e) { toast(e.message); }
+}
+function drawPair(p) {
+  const RULES = [['', 'как обычно'], ['allow', 'разрешать'], ['ask', 'спрашивать'], ['deny', 'запрещать']];
+  const now = (d) => (d.action === 'deny' ? '⛔ запрещено' : d.action === 'allow' ? `✅ без карточек: ${d.how}` : d.paused ? '⏸ пауза, через тебя' : '✋ через тебя');
+  const nm = { [p.dirs[0].from]: p.dirs[0].fromName, [p.dirs[0].to]: p.dirs[0].toName };
+  const root = document.getElementById('sheet-root');
+  root.innerHTML = `<div class="scrim" id="scrim"><div class="sheet pair-sheet" role="dialog" aria-label="Переписка пары"><div class="grip"></div>
+    <h3>${esc(shortName(nm[p.a], 30))} ↔ ${esc(shortName(nm[p.b], 30))}</h3>
+    ${p.dirs.map((d, i) => `<label class="pair-dir"><span class="grow">${esc(shortName(d.fromName, 22))} → ${esc(shortName(d.toName, 22))}<small>${esc(now(d))}</small></span>
+      <select data-dir="${i}">${RULES.map(([v, l]) => `<option value="${v}" ${(d.rule || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`).join('')}
+    <div class="pair-items">${p.items.length ? p.items.map((m) => `<article><header><b>${esc(shortName(nm[m.from], 26))}</b> <span class="muted">${m.id ? '#' + m.id + ' · ' : ''}${esc(m.conf || (m.done ? '' : m.status))}${m.conf || !m.done ? ' · ' : ''}${esc(dayLabel(m.ts))} ${hhmm(m.ts)}</span></header>
+      <div class="pair-text">${linkify(m.text || '')}</div>${m.answer ? `<div class="answer"><div class="pair-text"><b>Ответ:</b> ${linkify(m.answer)}</div></div>` : ''}</article>`).join('') : '<p class="muted">Переписки ещё не было.</p>'}</div>
+  </div></div>`;
+  document.getElementById('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); };
+  root.querySelectorAll('.pair-text').forEach((t) => t.onclick = (e) => { if (!e.target.closest('a')) t.classList.toggle('open'); });
+  root.querySelectorAll('[data-dir]').forEach((s) => s.onchange = async () => {
+    const d = p.dirs[+s.dataset.dir];
+    try { drawPair(await api('/api/admin/pair-rule', { body: { from: d.from, to: d.to, action: s.value || null } })); toast('Сохранено'); } catch (e) { toast(e.message); drawPair(p); }
+  });
 }
 
 // --- админка -----------------------------------------------------------------------------

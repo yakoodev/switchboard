@@ -254,3 +254,52 @@ a { color: var(--accent); }
   .list { padding: 8px 16px; }
   .msg { max-width: 72%; }
 }
+
+/* --- граф: кто с кем общается --- */
+:root { --g1: #338ced; --g2: #e76624; --g3: #00a888; --g4: #d28e05; --g5: #e24d8b; --g6: #0aac23; --g0: #7b8496; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --g1: #257de0; --g2: #f47230; --g3: #00b894; --g4: #f2a600; --g5: #ee7fac; --g6: #008a17; --g0: #8b93a1; } }
+:root[data-theme="light"] { --g1: #257de0; --g2: #f47230; --g3: #00b894; --g4: #f2a600; --g5: #ee7fac; --g6: #008a17; --g0: #8b93a1; }
+.graph-page { padding: 8px 12px calc(24px + var(--safe-b)); }
+.graph-box { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.graph-box svg { display: block; width: 100%; height: auto; }
+.gs0 { --c: var(--g0); } .gs1 { --c: var(--g1); } .gs2 { --c: var(--g2); } .gs3 { --c: var(--g3); } .gs4 { --c: var(--g4); } .gs5 { --c: var(--g5); } .gs6 { --c: var(--g6); }
+.g-link .ln { stroke: var(--c, var(--g0)); stroke-opacity: .42; stroke-linecap: round; }
+.g-link .hit { stroke: transparent; stroke-width: 18; }
+.g-link, .g-node { cursor: pointer; }
+.g-link:hover .ln { stroke-opacity: .85; }
+.g-node .hit { fill: transparent; }
+.g-node .dot { fill: var(--c, var(--g0)); stroke: var(--surface); stroke-width: 2; }
+.g-node.gone .dot { fill: var(--surface); stroke: var(--c, var(--g0)); }
+.g-node text { font-size: 11.5px; fill: var(--text); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+.g-node:focus { outline: none; }
+.g-node:focus-visible .hit, .g-node.me .hit { stroke: var(--accent); stroke-width: 2; }
+.picked .g-link:not(.on) { opacity: .12; }
+.picked .g-link.on .ln { stroke-opacity: .85; }
+.picked .g-node:not(.on) { opacity: .25; }
+.graph-tip { position: absolute; pointer-events: none; padding: 6px 10px; border-radius: 8px; background: var(--text); color: var(--bg); font-size: 12.5px; max-width: 90%; }
+.graph-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 2px 0; font-size: 12.5px; }
+.graph-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.graph-legend i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+.graph-legend i.gone { background: transparent; border: 2px solid var(--g0); }
+.graph-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 18px 2px 6px; }
+.graph-list-head h4 { margin: 0; font-size: 15px; min-width: 0; }
+.graph-list-head .btn { flex: none; text-decoration: none; }
+.graph-rows { margin-bottom: 10px; }
+.graph-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 4px; border: 0; border-top: 1px solid var(--line); background: transparent; text-align: left; cursor: pointer; font-size: 14px; }
+.graph-row:first-child { border-top: 0; }
+.graph-row:hover { background: var(--surface-2); }
+.graph-row .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.graph-row b { font-variant-numeric: tabular-nums; }
+.graph-row .muted { font-size: 12.5px; min-width: 52px; text-align: right; }
+.graph-note { font-size: 12.5px; margin: 10px 2px 0; }
+.pair-sheet { padding-left: 14px; padding-right: 14px; }
+.pair-sheet h3 { margin-left: 0; }
+.pair-dir { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.pair-dir .grow { flex: 1; min-width: 0; }
+.pair-dir small { display: block; color: var(--muted); font-size: 12.5px; }
+.pair-dir select { flex: none; min-height: 40px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 16px; }
+.pair-items article { border-top: 1px solid var(--line); padding: 10px 0; font-size: 14px; }
+.pair-items header { font-size: 13px; margin-bottom: 4px; }
+.pair-text { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; cursor: pointer; }
+.pair-text.open { display: block; }
+.pair-items .answer { margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
