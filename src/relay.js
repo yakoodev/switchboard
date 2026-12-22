@@ -13,6 +13,7 @@ import { db, q, now, setting, setSetting } from './db.js';
 import * as H from './hub.js';
 import * as OB from './outbox.js';
 import * as LA from './launcher.js';
+import * as G from './groups.js';
 import { htmlEscape } from './format.js';
 import * as L from './log.js';
 
@@ -61,6 +62,23 @@ function ruleFor(from, to) {
   return hit ? hit.action : 'ask';
 }
 
+// Как быть с запросом from → to: { action: 'allow' | 'ask' | 'deny', how, dialog }.
+// Запрет сильнее всего, затем пауза; дальше любое из разрешений. Правило «спрашивать» для
+// конкретной пары сильнее группы и доверия — это исключение, которое владелец задал сам.
+export function policy(from, to) {
+  const rule = ruleFor(from, to);
+  if (rule === 'deny') return { action: 'deny' };
+  if (G.paused()) return { action: 'ask', paused: true };
+  const dlg = activeDialog(from, to);
+  if (dlg) return { action: 'allow', how: `диалог #${dlg.id}`, dialog: dlg };
+  if (rule === 'allow') return { action: 'allow', how: 'правило «всегда»' };
+  if (rules().some((r) => r.from === from && r.to === to && r.action === 'ask')) return { action: 'ask' };
+  const g = G.common(from, to);
+  if (g) return { action: 'allow', how: `группа «${g.name}»` };
+  if (G.trust(from)) return { action: 'allow', how: 'доверие этому агенту' };
+  return { action: 'ask' };
+}
+
 // Жив ли агент чата: к топику привязана сессия, она не в архиве приложения, её разговор не
 // заменён новым и агент обращался к сервису не дольше chats_max_idle_days назад.
 export function agentAlive(t) {
@@ -77,7 +95,7 @@ export function chats(self) {
             FROM topics t WHERE t.status='open' AND t.thread != ?`).all(self)
     .filter(agentAlive)
     .map((t) => ({ thread: t.thread, name: H.stripStatus(t.name || ''), ownerAt: t.owner_at || null,
-      agentAt: t.agent_at || null, listening: LA.listening(t) }))
+      agentAt: t.agent_at || null, listening: LA.listening(t), free: self ? policy(self, t.thread).action === 'allow' : false }))
     .sort((a, b) => Math.max(b.ownerAt || 0, b.agentAt || 0) - Math.max(a.ownerAt || 0, a.agentAt || 0));
 }
 
@@ -102,23 +120,23 @@ export function ask(from, to, text, replyTo = null) {
   if (from === to) return { error: 'нельзя писать самому себе' };
   const r = q('INSERT INTO relays(from_thread, to_thread, text, status, created, reply_to) VALUES(?,?,?,?,?,?)').run(from, to, text, 'pending_send', now(), replyTo);
   const id = Number(r.lastInsertRowid);
-  const dlg = activeDialog(from, to);
+  const p = policy(from, to), dlg = p.dialog;
   if (dlg) {
     if (dlg.remaining != null) q('UPDATE dialogs SET remaining=remaining-1 WHERE id=?').run(dlg.id);
     deliver(id, `диалог #${dlg.id}`);
     if (dlg.remaining != null && dlg.remaining - 1 <= 0) endDialog(dlg.id, 'лимит сообщений исчерпан');
-    return { id, status: 'delivered', dialog: dlg.id };
+    return { id, status: 'delivered', how: p.how };
   }
-  const action = ruleFor(from, to);
-  L.info(`relay #${id} ${from} → ${to}: правило ${action}`);
+  const action = p.action;
+  L.info(`relay #${id} ${from} → ${to}: ${action}${p.how ? ' (' + p.how + ')' : ''}${p.paused ? ' (пауза)' : ''}`);
   if (action === 'deny') {
     q("UPDATE relays SET status='rejected', decided=?, decided_by='правило' WHERE id=?").run(now(), id);
     H.bus.emit('relay', id);
     return { id, status: 'rejected' };
   }
   if (action === 'allow') {
-    deliver(id, 'правило');
-    return { id, status: 'delivered' };
+    deliver(id, p.how);
+    return { id, status: 'delivered', how: p.how };
   }
   sendCard(id);
   H.bus.emit('relay', id);
@@ -129,15 +147,30 @@ export function get(id) { return q('SELECT * FROM relays WHERE id=?').get(Number
 
 const quote = (t) => `<blockquote expandable>${htmlEscape(t.slice(0, 3500))}</blockquote>`;
 
+// Кнопки карточки «Отправить?». Группа и доверие — вложенные меню на той же карточке.
+function sendKeyboard(rl, menu = null) {
+  const b = (text, act) => ({ text, callback_data: `rly:send:${act}:${rl.id}` });
+  const cut = (s) => { const a = [...s]; return a.length > 26 ? a.slice(0, 25).join('') + '…' : s; };
+  if (menu === 'group') {
+    return [...G.list().slice(0, 20).map((g) => [b(`➕ в «${cut(g.name)}» (${g.members.length} чат.)`, `g${g.id}`)]),
+      [b('🆕 Новая группа из этих двух', 'gnew')], [b('‹ Назад', 'back')]];
+  }
+  if (menu === 'trust') {
+    return [[b('🔓 На час', 't1h'), b('🔓 На сутки', 't1d')], [b('🔓 Пока не отменю', 'tinf')], [b('‹ Назад', 'back')]];
+  }
+  return [[b('📤 Один раз', 'ok'), b('❌ Отклонить', 'no')],
+    [b('💬 Диалог на 1 час', 'dlg1h'), b('💬 Диалог на 10 сообщ.', 'dlg10')],
+    [b('♾ Всегда разрешать этой паре', 'always')],
+    [b('👥 В группу…', 'mgroup'), b('🔓 Доверять агенту…', 'mtrust')]];
+}
+
 // Шаг 1 — в топике отправителя.
 function sendCard(id) {
   const rl = get(id);
   OB.enqueue({ thread: rl.from_thread, method: 'sendMessage', after: { type: 'relay_mid', id, field: 'card_mid' },
     params: { chat_id: H.chat(), message_thread_id: rl.from_thread, parse_mode: 'HTML',
-      text: `🤝 <b>Агент этого чата хочет отправить запрос агенту «${htmlEscape(name(rl.to_thread))}»</b> (#${id}). Отправить?\n\n${quote(rl.text)}`,
-      reply_markup: { inline_keyboard: [[{ text: '📤 Один раз', callback_data: `rly:send:ok:${id}` }, { text: '❌ Отклонить', callback_data: `rly:send:no:${id}` }],
-        [{ text: '💬 Диалог на 1 час', callback_data: `rly:send:dlg1h:${id}` }, { text: '💬 Диалог на 10 сообщ.', callback_data: `rly:send:dlg10:${id}` }],
-        [{ text: `♾ Всегда разрешать этой паре`, callback_data: `rly:send:always:${id}` }]] } } });
+      text: `🤝 <b>Агент этого чата хочет отправить запрос агенту «${htmlEscape(name(rl.to_thread))}»</b> (#${id}). Отправить?${G.paused() ? '\n⏸ Включена пауза, поэтому спрашиваю всегда (/groups).' : ''}\n\n${quote(rl.text)}`,
+      reply_markup: { inline_keyboard: sendKeyboard(rl) } } });
 }
 
 // Шаг 2 — в топике адресата.
@@ -210,7 +243,7 @@ export function endDialog(id, by) {
   if (!d) return { error: `диалог #${id} не открыт` };
   q("UPDATE dialogs SET status='closed', closed=?, closed_by=? WHERE id=?").run(now(), by, d.id);
   for (const [me, other] of [[d.a, d.b], [d.b, d.a]]) {
-    agentNotice(me, `💬 Диалог #${d.id} с агентом «${name(other)}» закрыт (${by}). Дальше запросы к нему — снова через подтверждение владельца.`);
+    agentNotice(me, `💬 Диалог #${d.id} с агентом «${name(other)}» закрыт (${by}). Дальше запросы к нему — ${policy(me, other).action === 'allow' ? 'по-прежнему без подтверждения' : 'снова через подтверждение владельца'}.`);
     H.notice(me, `💬 Диалог #${d.id} с «${name(other)}» закрыт (${by}).`);
   }
   H.bus.emit('relay', d.relay_id);
@@ -243,7 +276,14 @@ export function decide(id, action, who, step = null, cardMid = null) {
   if (step !== want) return { error: want === 'accept' ? 'отправка уже одобрена — теперь «Принять» в чате адресата' : want === 'reply' ? 'это уже ответ — «Передать» в чате адресата' : 'сначала одобри отправку' };
   if (cardMid && cardMid !== { send: rl.card_mid, accept: rl.accept_mid, reply: rl.reply_mid }[step]) return { error: 'это старая карточка' };
   if (step === 'reply') return decideReply(rl, action, who);
-  if ((action === 'always' || GRANTS[action]) && step !== 'send') return { error: 'это выбирается на шаге отправки' };
+  const wide = /^(always|g\d+|gnew|t1h|t1d|tinf|mgroup|mtrust|back)$/.test(action); // разрешения шире одного запроса и их меню
+  if ((wide || GRANTS[action]) && step !== 'send') return { error: 'это выбирается на шаге отправки' };
+  if (['mgroup', 'mtrust', 'back'].includes(action)) {
+    const kb = sendKeyboard(rl, action === 'mgroup' ? 'group' : action === 'mtrust' ? 'trust' : null);
+    OB.enqueue({ thread: rl.from_thread, method: 'editMessageReplyMarkup', ordered: false, dedupe: `edit:${rl.card_mid}`,
+      params: { chat_id: H.chat(), message_id: rl.card_mid, reply_markup: { inline_keyboard: kb } } });
+    return { ok: true, toast: action === 'mgroup' ? 'Внутри группы пишут без карточек' : action === 'mtrust' ? 'Сможет писать любому агенту' : '' };
+  }
   if (GRANTS[action]) { q('UPDATE relays SET grant=? WHERE id=?').run(action, id); rl.grant = action; action = 'ok'; }
   const to = name(rl.to_thread), from = name(rl.from_thread);
   if (action === 'no') {
@@ -251,9 +291,20 @@ export function decide(id, action, who, step = null, cardMid = null) {
     if (rl.status === 'pending_send') editCard(rl.card_mid, rl.from_thread, `🤝 Запрос #${id} агенту «${htmlEscape(to)}» — ❌ не отправлен (${htmlEscape(who)})\n\n${quote(rl.text)}`);
     else editCard(rl.accept_mid, rl.to_thread, `🤝 Запрос #${id} от агента «${htmlEscape(from)}» — ❌ не принят (${htmlEscape(who)})\n\n${quote(rl.text)}`);
     notifySender(rl, `🤝 Запрос #${id} агенту «${to}» отклонён владельцем${rl.status === 'pending_accept' ? ' на стороне адресата' : ''}. Не повторяй его без новой причины.`);
-  } else if (action === 'always' || (action === 'ok' && step === 'accept')) {
+  } else if (wide || (action === 'ok' && step === 'accept')) {
+    let scope = 'всегда для этой пары';
+    if (action[0] === 'g') {
+      const both = [rl.from_thread, rl.to_thread];
+      const r = action === 'gnew' ? G.create('', both, who) : { group: G.get(action.slice(1)) };
+      if (r.error || !r.group) return { error: r.error || 'такой группы уже нет' };
+      for (const t of both) if (!r.group.members.includes(t)) G.setMember(r.group.id, t, true, who);
+      scope = `оба чата в группе «${r.group.name}», внутри неё без карточек — /groups`;
+    } else if (G.TRUST[action]) {
+      G.setTrust(rl.from_thread, action, who);
+      scope = `доверие агенту ${G.TRUST[action].label}: пишет кому угодно без карточек — /groups`;
+    }
     if (action === 'always') saveRules([{ from: rl.from_thread, to: rl.to_thread, action: 'allow' }, ...rules().filter((r) => !(r.from === rl.from_thread && r.to === rl.to_thread))]);
-    if (rl.status === 'pending_send') editCard(rl.card_mid, rl.from_thread, `🤝 Запрос #${id} агенту «${htmlEscape(to)}» — 📤 отправлен (${htmlEscape(who)}, всегда для этой пары)\n\n${quote(rl.text)}`);
+    if (rl.status === 'pending_send') editCard(rl.card_mid, rl.from_thread, `🤝 Запрос #${id} агенту «${htmlEscape(to)}» — 📤 отправлен (${htmlEscape(who)}, ${htmlEscape(scope)})\n\n${quote(rl.text)}`);
     else editCard(rl.accept_mid, rl.to_thread, `🤝 Запрос #${id} от агента «${htmlEscape(from)}» — ✅ принят (${htmlEscape(who)})\n\n${quote(rl.text)}`);
     deliver(id, who);
     if (rl.grant && step === 'accept') openDialog(rl, who);
@@ -271,7 +322,7 @@ export function decide(id, action, who, step = null, cardMid = null) {
 function deliver(id, who) {
   const rl = get(id);
   const from = name(rl.from_thread);
-  const body = `🤝 Запрос от агента «${from}» (через владельца, #${id}${rl.reply_to ? `, продолжение #${rl.reply_to}` : ''}):\n\n${rl.text}\n\n` +
+  const body = `🤝 Запрос от агента «${from}» (${rl.card_mid ? 'через владельца' : `без подтверждения владельца: ${who}`}, #${id}${rl.reply_to ? `, продолжение #${rl.reply_to}` : ''}):\n\n${rl.text}\n\n` +
     '— Ответь на него через tg-send --answers <этот seq>: ответ автоматически уйдёт этому агенту.';
   const seq = H.addInbound({ mid: null, thread_id: String(rl.to_thread), from: `агент «${from}»`, kind: 'agent', relay: id, text: body, ts: now() },
     { source: 'agent', bubble: false });
@@ -282,9 +333,9 @@ function deliver(id, who) {
       params: { chat_id: H.chat(), message_thread_id: rl.to_thread, parse_mode: 'HTML', text: `🤝 <b>запрос от агента «${htmlEscape(from)}»</b> (#${id})\n${quote(rl.text)}` } });
   }
   if (!rl.card_mid) {
-    // Ушёл без карточки (правило «всегда» или открытый диалог) — видимая копия и в чате
+    // Ушёл без карточки (правило, диалог, группа, доверие) — видимая копия и в чате
     // отправителя, иначе владелец там видит только ответ, а сам запрос — нет.
-    const how = who === 'правило' ? 'по правилу «всегда», без подтверждения' : `в открытом диалоге (${who.replace(/^диалог /, '')}), без подтверждения`;
+    const how = `без подтверждения: ${who}`;
     OB.enqueue({ thread: rl.from_thread, method: 'sendMessage',
       params: { chat_id: H.chat(), message_thread_id: rl.from_thread, parse_mode: 'HTML', text: `🤝 <b>запрос агенту «${htmlEscape(name(rl.to_thread))}»</b> (#${id}, ${htmlEscape(how)})\n${quote(rl.text)}` } });
   }
@@ -310,7 +361,8 @@ export function onAnswered(thread, seqs, text) {
       const rl = get(rec.relay);
       if (!rl || rl.answered) continue;
       q('UPDATE relays SET answer=?, answered=? WHERE id=?').run(text, now(), rl.id);
-      const free = activeDialog(rl.from_thread, thread) || ruleFor(rl.from_thread, thread) === 'allow' || ruleFor(thread, rl.from_thread) === 'allow';
+      // Свободно в любую сторону — ответ тоже без карточки. На паузе через владельца идёт всё.
+      const free = !G.paused() && (policy(rl.from_thread, thread).action === 'allow' || policy(thread, rl.from_thread).action === 'allow');
       if (free) {
         forwardReply(get(rl.id));
         out.push(`relay #${rl.id}: ответ отправлен агенту «${name(rl.from_thread)}»`);

@@ -1044,6 +1044,35 @@ function adminRoutes() {
   draw();
 }
 
+// Группы, доверие и пауза: каждое нажатие сохраняется сразу.
+function drawGroups(r) {
+  const el = document.getElementById('groups');
+  if (!el) return;
+  el.classList.remove('muted');
+  const alive = r.chats;
+  const nm = (th) => { const t = S.topics.get(th); return t ? t.base || t.name : 'чат ' + th; };
+  const chatsFor = (g) => [...new Set([...g.members, ...alive.map((t) => t.thread)])];
+  el.innerHTML = `<label class="check"><input type="checkbox" id="gpause" ${r.paused ? 'checked' : ''}>Пауза: все запросы ждут меня</label>
+    ${r.groups.map((g) => `<div class="group" data-g="${g.id}"><div class="group-head"><input value="${esc(g.name)}" maxlength="40" aria-label="Название группы" data-gname><button class="btn danger" data-gdel>Удалить</button></div>
+      <div class="group-chats">${chatsFor(g).map((t) => `<button class="chip" aria-pressed="${g.members.includes(t)}" data-gm="${t}">${esc(nm(t))}</button>`).join('')}</div></div>`).join('')}
+    <div class="btns"><button class="btn" id="gnew">+ Группа</button></div>
+    <h5 class="group-sub">Доверие: пишет кому угодно без карточек</h5>
+    ${r.trusts.map((t) => `<div class="route" style="grid-template-columns:1fr auto"><div>${esc(t.name)}<div class="u">${t.until ? 'до ' + new Date(t.until * 1000).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'пока не отменишь'}</div></div><button class="btn danger" data-untrust="${t.thread}">Снять</button></div>`).join('')}
+    <div class="trust-add"><select id="tchat" aria-label="Чат"><option value="">Выбери чат…</option>${alive.map((t) => `<option value="${t.thread}">${esc(nm(t.thread))}</option>`).join('')}</select>
+      <select id="tkind" aria-label="Срок"><option value="t1h">на час</option><option value="t1d">на сутки</option><option value="tinf">пока не отменю</option></select><button class="btn" id="tadd">Доверять</button></div>`;
+  const save = (body, ok = 'Сохранено') => api('/api/admin/groups', { body }).then((x) => { drawGroups(x); toast(ok); }).catch((e) => { toast(e.message); drawGroups(r); });
+  document.getElementById('gpause').onchange = (e) => save({ act: 'pause', on: e.target.checked }, e.target.checked ? 'Все запросы ждут тебя' : 'Пауза снята');
+  document.getElementById('gnew').onclick = () => save({ act: 'create', name: '' }, 'Группа создана, отметь чаты');
+  document.getElementById('tadd').onclick = () => { const v = +document.getElementById('tchat').value; if (v) save({ act: 'trust', thread: v, kind: document.getElementById('tkind').value }); else toast('Выбери чат'); };
+  el.querySelectorAll('[data-untrust]').forEach((b) => b.onclick = () => save({ act: 'trust', thread: +b.dataset.untrust, kind: null }, 'Доверие снято'));
+  el.querySelectorAll('[data-g]').forEach((box) => {
+    const id = +box.dataset.g, inp = box.querySelector('[data-gname]');
+    inp.onchange = () => save({ act: 'rename', id, name: inp.value });
+    box.querySelector('[data-gdel]').onclick = () => { if (confirm(`Удалить группу «${inp.value}»? Её чаты снова будут писать друг другу через тебя.`)) save({ act: 'remove', id }, 'Группа удалена'); };
+    box.querySelectorAll('[data-gm]').forEach((b) => b.onclick = () => save({ act: 'member', id, thread: +b.dataset.gm, on: b.getAttribute('aria-pressed') !== 'true' }));
+  });
+}
+
 function adminAgents() {
   const o = S.ov;
   const s = o.settings;
@@ -1057,8 +1086,11 @@ function adminAgents() {
       <p class="muted" style="font-size:12.5px">Для отдельного топика можно включить/выключить в его меню. Не чаще раза в 5 минут на топик.</p>
       <label class="field"><span>Текст, который получает разбуженная сессия ({name}, {thread}, {unread}, {owed})</span><textarea id="wprompt" rows="4" placeholder="по умолчанию">${esc(s.wake_prompt || '')}</textarea></label>
       <button class="btn primary" id="saveaw">Сохранить</button></div>
+    <div class="card"><h4>Группы агентов</h4>
+      <p class="muted" style="font-size:12.5px;margin-top:0">Внутри группы агенты пишут друг другу без карточек, наружу — через тебя.</p>
+      <div id="groups" class="muted">Загрузка…</div></div>
     <div class="card"><h4>Агент → агент: правила</h4>
-      <p class="muted" style="font-size:12.5px;margin-top:0">Первое совпавшее правило решает. Без правил каждый запрос приходит тебе на разрешение.</p>
+      <p class="muted" style="font-size:12.5px;margin-top:0">Для отдельных пар. «Запрещать» и «спрашивать» для пары сильнее группы и доверия. Без правил, группы и доверия запрос приходит тебе на разрешение.</p>
       <div id="rules"></div>
       <div class="btns" style="margin-top:8px"><button class="btn" id="addrule">+ Правило</button><button class="btn primary" id="saverules">Сохранить</button></div></div>
     <div class="card"><h4>Открытые диалоги агентов</h4><div id="dialogs" class="muted">Загрузка…</div></div>
@@ -1068,6 +1100,7 @@ function adminAgents() {
   api('/api/relays').then((r) => {
     const opts = (v) => `<option value="*" ${v === '*' ? 'selected' : ''}>любой</option>` + [...S.topics.values()].filter((t) => t.status === 'open')
       .map((t) => `<option value="${t.thread}" ${v === t.thread ? 'selected' : ''}>${esc(t.base || t.name)}</option>`).join('');
+    drawGroups(r);
     const ACT = { allow: 'разрешать', ask: 'спрашивать', deny: 'запрещать' };
     let rules = r.rules.slice();
     const draw = () => {

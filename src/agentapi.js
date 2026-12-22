@@ -429,7 +429,7 @@ export function ask(b) {
     };
     return res(rows.length
       ? 'Живые чаты, свежие сверху (tg-ask.py --to <номер> "текст"). «владелец» — когда владелец писал туда, «агент» — когда агент чата последний раз отвечал:\n' +
-        rows.map((t) => `  ${t.thread}  ${t.name}\n         владелец писал ${ago(t.ownerAt)} · агент отвечал ${ago(t.agentAt)}${t.listening ? ' · слушает сейчас' : ''}`).join('\n')
+        rows.map((t) => `  ${t.thread}  ${t.name}\n         владелец писал ${ago(t.ownerAt)} · агент отвечал ${ago(t.agentAt)}${t.listening ? ' · слушает сейчас' : ''}${t.free ? ' · можно без подтверждения владельца' : ''}`).join('\n')
       : '(других живых чатов нет)');
   }
   if (b.cmd === 'end') {
@@ -469,7 +469,7 @@ export function ask(b) {
   const who = `«${H.stripStatus(H.topic(tgt.thread)?.name || '')}»`;
   if (r.error) return res(`ASK_ERROR: ${r.error}`, 1);
   if (r.status === 'rejected') return res(`ASK_DENIED id=${r.id}: правило владельца запрещает писать ${who}`, 1);
-  if (r.status === 'delivered') return res(`ASK_DELIVERED id=${r.id} → ${who} (${r.dialog ? 'диалог #' + r.dialog : 'правило «всегда»'}). Ответ придёт в твой топик входящим сообщением — держи tg-wait.`);
+  if (r.status === 'delivered') return res(`ASK_DELIVERED id=${r.id} → ${who} (без подтверждения: ${r.how}). Ответ придёт в твой топик входящим сообщением — держи tg-wait.`);
   return res(`ASK_PENDING id=${r.id} → ${who}: нужно два подтверждения владельца (отправить, затем принять у адресата), ответ адресата он тоже одобряет. ` +
     'О каждом шаге и об ответе узнаешь входящими сообщениями в своём топике — держи tg-wait. Состояние: tg-ask.py status ' + r.id);
 }
