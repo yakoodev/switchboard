@@ -122,8 +122,9 @@ export function pendingWakes() {
   return q("SELECT * FROM wakes WHERE mode='desktop' AND status='pending' ORDER BY id").all();
 }
 
-// Диспетчер — одна закреплённая сессия. Другая может занять место, только если прежний
-// молчит больше 10 минут (или его сбросили в админке).
+// Диспетчер — одна закреплённая сессия. Другая может занять место, как только прежний не на
+// связи: живой диспетчер держит long-poll постоянно, так что 90 секунд тишины — значит, его
+// нет (например, перезапустили Claude app). Раньше ждали 10 минут, и побудки всё это время висели.
 export function claimDispatcher(session, host) {
   if (!session) return 'NO_SESSION: диспетчер должен работать из сессии Claude app';
   if (!H.checkSession(session, host)) return 'SESSION_MISMATCH: сессия не совпадает с сессией приложения';
@@ -136,7 +137,7 @@ export function claimDispatcher(session, host) {
   // и по своему промпту останавливается, не перевзводя ожидание.
   if ((setting('dispatcher_retired', []) || []).includes(session)) return 'NOT_DISPATCHER: эта сессия диспетчера выведена из работы — ответь «ок» и остановись';
   const pinned = setting('dispatcher_session');
-  if (pinned && pinned !== session && now() - (dispatcher.last || 0) < 600 && dispatcher.session === pinned) {
+  if (pinned && pinned !== session && dispatcherOnline() && dispatcher.session === pinned) {
     H.audit('dispatcher-busy', { session, detail: 'диспетчер уже закреплён за другой сессией' });
     return 'DISPATCHER_BUSY: диспетчер уже работает в другой сессии';
   }
@@ -399,7 +400,7 @@ export async function wake(thread, byWhom, { trigger = 'manual', force = false }
   if (!t.session_id) return { ok: false, error: 'к топику не привязана сессия Claude' };
   if (t.status !== 'open') return { ok: false, error: 'топик закрыт' };
   const act = activeWake(thread);
-  if (act && !force) return { ok: false, error: `уже будим (заявка #${act.id})`, runId: act.id };
+  if (act && !force) return { ok: false, error: `уже будим (заявка #${act.id}${act.mode === 'desktop' && act.status === 'pending' && !dispatcherOnline() ? ', ждёт диспетчера: он сейчас не на связи, поднимется в течение 15 минут' : ''})`, runId: act.id };
   if (listening(t) && !force) return { ok: false, error: 'агент и так слушает топик' };
   if (t.device) {
     // Агент другого устройства (Antigravity): будит сайдкар на том устройстве через agentapi.
