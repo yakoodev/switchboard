@@ -11,7 +11,7 @@ import { MEDIA, TG_HOME as TG_HOME_DIR } from './config.js';
 
 // Клиенты, нужные агенту на другом устройстве (служебные — tg-service, диспетчер — там не нужны).
 const CLIENT_FILES = ['sbclient.py', 'tg-wake-sidecar.py', 'tg-dispatch.py', 'tg-topic.py', 'tg-send.py', 'tg-inbox.py', 'tg-wait.py', 'tg-status.py', 'tg-progress.py',
-  'tg-photo.py', 'tg-share.py', 'tg-ask.py', 'tg-react.py', 'tg-typing.py'];
+  'tg-photo.py', 'tg-share.py', 'tg-ask.py', 'tg-conf.py', 'tg-react.py', 'tg-typing.py'];
 
 db.exec(`CREATE TABLE IF NOT EXISTS devices (
   name TEXT PRIMARY KEY, label TEXT, kind TEXT, token_hash TEXT NOT NULL,

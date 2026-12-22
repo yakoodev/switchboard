@@ -134,6 +134,8 @@ function legacyMirror(rec) {
   } catch {}
 }
 
+const isConf = (thread) => { try { return !!q('SELECT 1 FROM confs WHERE thread=?').get(thread); } catch { return false; } };
+
 // Положить входящее сообщение в очередь агента. rec — запись в формате старого спула.
 export function addInbound(rec, { source = 'tg', fromId = null, bubble = true } = {}) {
   const thread = Number(rec.thread_id);
@@ -149,7 +151,8 @@ export function addInbound(rec, { source = 'tg', fromId = null, bubble = true } 
     return { id: Number(r.lastInsertRowid), seq };
   });
   legacyMirror({ ...rec, seq: row.seq });
-  if (bubble && rec.mid && rec.kind !== 'button' && setting('status_bubbles', true) !== false) postStatusBubble(thread, row.id, row.seq, rec.mid);
+  // В конфе пузырь «ожидаю» не нужен: там не один агент, а сообщение раздаётся сразу.
+  if (bubble && rec.mid && rec.kind !== 'button' && !isConf(thread) && setting('status_bubbles', true) !== false) postStatusBubble(thread, row.id, row.seq, rec.mid);
   emitMessage(row.id);
   bus.emit('inbound', thread, row.seq);
   return row.seq;

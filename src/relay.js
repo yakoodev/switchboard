@@ -258,7 +258,7 @@ export function dialogs(thread = null) {
 }
 
 // Уведомление агенту входящим (будит tg-wait), сразу «отвеченное» — отвечать не нужно.
-function agentNotice(thread, text) {
+export function agentNotice(thread, text) {
   const seq = H.addInbound({ mid: null, thread_id: String(thread), from: 'switchboard', kind: 'relay', ts: now(), text }, { source: 'service', bubble: false });
   q('UPDATE messages SET answered=? WHERE seq=?').run(now(), seq);
 }

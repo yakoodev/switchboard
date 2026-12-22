@@ -5,9 +5,11 @@ import { spawn } from 'node:child_process';
 import { q, now, meta, setMeta, setting } from './db.js';
 import { ROOT, readEnvFile, parseIds } from './config.js';
 import * as TG from './telegram.js';
+import * as OB from './outbox.js';
 import * as H from './hub.js';
 import * as CX from './codex.js';
 import * as G from './groups.js';
+import * as CF from './conf.js';
 import * as SH from './shares.js';
 import * as GU from './guests.js';
 import * as L from './log.js';
@@ -254,6 +256,10 @@ async function handleMessage(m, edited) {
 
 async function handleCommand(cmd, m, thread) {
   const mid = m.message_id;
+  // В общем топике одного агента нет: /stop ставит конфу на паузу, команды про агента не работают.
+  const cf = CF.byThread(thread);
+  if (cf && cmd === 'stop') { const r = CF.setPaused(cf.id, true); if (r.error) H.notice(thread, r.error, mid); return; }
+  if (cf && !['ping', 'help', 'groups', 'web', 'delete'].includes(cmd)) return void H.notice(thread, 'Это конфа, такая команда работает в топике самого агента. Здесь /stop ставит паузу.', mid);
   if (cmd === 'ping') {
     H.notice(thread, `🟢 alive — last poll ${Math.round(now() - state.lastPoll)}s ago, offset ${meta('offset', '0')}, маршрут: ${TG.currentRoute()?.label || '—'}`, mid);
   } else if (cmd === 'status') {
@@ -397,6 +403,13 @@ async function handleCallback(cq) {
     const [step, action, id] = parts.length === 4 ? parts.slice(1) : [null, parts[1], parts[2]];
     const r = commandHooks.relay ? commandHooks.relay(Number(id), action, senderName(cq.from), step, msg.message_id) : { error: 'нет модуля' };
     return ack(r.error ? `⚠️ ${r.error}` : r.toast != null ? r.toast : action === 'no' ? '❌ Отклонено' : '✅ Готово');
+  }
+  if (data.startsWith('cnf:')) {
+    const r = await CF.press(data, senderName(cq.from));
+    const at = { chat_id: H.chat(), message_id: msg.message_id };
+    if (r.text) OB.enqueue({ thread: msg.message_thread_id, method: 'editMessageText', ordered: false, params: { ...at, parse_mode: 'HTML', text: r.text, reply_markup: { inline_keyboard: [] } } });
+    else if (r.kb) OB.enqueue({ thread: msg.message_thread_id, method: 'editMessageReplyMarkup', ordered: false, dedupe: `edit:${msg.message_id}`, params: { ...at, reply_markup: { inline_keyboard: r.kb } } });
+    return ack(r.toast || '');
   }
   if (data.startsWith('grp:')) {
     const r = G.press(data, senderName(cq.from));

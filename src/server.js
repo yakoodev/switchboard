@@ -164,12 +164,12 @@ function bearer(req, url) {
 const AGENT_ROUTES = {
   '/api/agent/topic': AG.topicCmd, '/api/agent/wait': AG.wait, '/api/agent/inbox': AG.inbox, '/api/agent/send': AG.send,
   '/api/agent/photo': AG.photo, '/api/agent/share': AG.share, '/api/agent/progress': AG.progress, '/api/agent/react': AG.react, '/api/agent/typing': AG.typing,
-  '/api/agent/status': AG.status, '/api/agent/ask': AG.ask, '/api/agent/dispatch/wait': AG.dispatchWait, '/api/agent/dispatch/alive': AG.dispatchAlive, '/api/agent/usage': AG.usage, '/api/agent/dispatch/report': AG.dispatchReport,
+  '/api/agent/status': AG.status, '/api/agent/ask': AG.ask, '/api/agent/conf': AG.conf, '/api/agent/dispatch/wait': AG.dispatchWait, '/api/agent/dispatch/alive': AG.dispatchAlive, '/api/agent/usage': AG.usage, '/api/agent/dispatch/report': AG.dispatchReport,
 };
 
 // Что можно агентам других устройств: переписка в своём топике. Без диспетчера, лимитов, службы.
 const DEVICE_ROUTES = new Set(['/api/agent/topic', '/api/agent/wait', '/api/agent/inbox', '/api/agent/send', '/api/agent/photo',
-  '/api/agent/share', '/api/agent/progress', '/api/agent/react', '/api/agent/typing', '/api/agent/status', '/api/agent/ask']);
+  '/api/agent/share', '/api/agent/progress', '/api/agent/react', '/api/agent/typing', '/api/agent/status', '/api/agent/ask', '/api/agent/conf']);
 
 // Устройство скачивает файл из своего топика (фото/голосовое владельца и т.п.): только то, что
 // упомянуто в сообщениях его топика, или свои же загрузки.

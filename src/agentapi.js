@@ -11,6 +11,7 @@ import * as TG from './telegram.js';
 import * as LA from './launcher.js';
 import { mdToHtml } from './format.js';
 import * as RL from './relay.js';
+import * as CF from './conf.js';
 import * as SH from './shares.js';
 import * as L from './log.js';
 
@@ -207,9 +208,15 @@ export function inbox(b) {
     let block = renderRecord(H.recOf(m), m.ts);
     if (m.urgent) block = '❗URGENT — handle this first\n' + block;
     out.push(block);
-    if (!peek) H.markRead(m);
+    if (!peek) {
+      H.markRead(m);
+      // Конфа ответа через --answers не ждёт: прочитал — закрыто.
+      if (m.kind === 'conf') q('UPDATE messages SET answered=COALESCE(answered, ?) WHERE id=?').run(now(), m.id);
+    }
   }
   if (pending.length && !peek) q('UPDATE topics SET consumed_seq=? WHERE thread=?').run(Math.max(...pending.map((m) => m.seq)), thread);
+
+  out.push(...CF.unseen(thread, !peek));
 
   const retracted = q(`SELECT seq FROM messages WHERE thread=? AND dir='in' AND withdrawn IS NOT NULL AND (read IS NOT NULL OR answered IS NOT NULL) ORDER BY seq`).all(thread);
   if (retracted.length) out.push('⚠️ RETRACTED by user — disregard these (do not act on them): ' + retracted.map((r) => `seq=${r.seq}`).join(', '));
@@ -415,6 +422,36 @@ export async function status(b) {
     H.notice(thread, '📊 status\n' + text);
   }
   return res(out, counts.unread + counts.pending || counts.stop ? 10 : 0);
+}
+
+// --- tg-conf.py ------------------------------------------------------------------------
+export async function conf(b) {
+  const thread = ctx(b);
+  const bad = (e) => res(`CONF_ERROR: ${e}`, 1);
+  if (b.cmd === 'list') { const l = CF.listFor(thread); return res(l.length ? l.join('\n') : '(конф нет)'); }
+  if (b.cmd === 'create') {
+    const r = await CF.create(thread, String(b.to || '').split(',').map((x) => x.trim()).filter(Boolean), b.title, b.text);
+    if (r.error) return bad(r.error);
+    return res(r.status === 'open'
+      ? `CONF_CREATED id=${r.id}: топик создан, первое сообщение разбудит всех. Ответы придут входящими — держи tg-wait. Писать дальше: tg-conf.py say ${r.id} "…"`
+      : `CONF_PENDING id=${r.id}: владелец решает, создавать ли конфу. Ответ придёт входящим — держи tg-wait, второй раз не создавай.`);
+  }
+  if (!b.id) return bad(`нужен номер конфы: tg-conf.py ${b.cmd} <id>`);
+  if (b.cmd === 'read') { const r = CF.history(b.id, thread); return r.error ? bad(r.error) : res(r.text); }
+  if (b.cmd === 'say') {
+    const r = CF.say(b.id, thread, b.text);
+    if (r.error) return bad(r.error);
+    if (r.paused) return res('CONF_PAUSED: конфа на паузе, сообщение НЕ отправлено. Когда владелец её продолжит, придёт входящее — не повторяй раньше.', 1);
+    return res(`CONF_SENT id=${b.id}: ${r.woken.length ? 'разбудил ' + r.woken.join(', ') : 'никого не разбудил, увидят при следующем чтении (позвать — @номер)'}` +
+      `${r.unknown.length ? `. Нет таких участников: ${r.unknown.join(', ')}` : ''}. До паузы осталось сообщений: ${r.left}`);
+  }
+  if (b.cmd === 'end') {
+    const c = CF.get(b.id);
+    if (!c || c.creator !== thread) return bad('закончить может только тот, кто собрал конфу, или владелец');
+    const r = CF.end(c.id, H.stripStatus(H.topic(thread)?.name || ''), String(b.text || '').trim());
+    return r.error ? bad(r.error) : res(`CONF_ENDED id=${c.id}`);
+  }
+  return bad('неизвестная команда');
 }
 
 // --- tg-ask.py: написать другому агенту (через двойное подтверждение владельца) ------------
