@@ -31,6 +31,7 @@ CREATE INDEX IF NOT EXISTS ix_relays_status ON relays(status, id);
 try { db.exec('ALTER TABLE relays ADD COLUMN accept_mid INTEGER'); } catch {}
 try { db.exec('ALTER TABLE relays ADD COLUMN sent_ok REAL'); } catch {}
 try { db.exec('ALTER TABLE relays ADD COLUMN grant TEXT'); } catch {}
+try { db.exec('ALTER TABLE relays ADD COLUMN owner_quote TEXT'); } catch {} // слова владельца, подтверждённые мостом
 try { db.exec('ALTER TABLE relays ADD COLUMN reply_mid INTEGER'); } catch {}
 // Диалог: владелец разрешил паре агентов писать друг другу без подтверждений — на время
 // или на N сообщений. Закрывает любой из агентов (tg-ask.py end), владелец или срок.
@@ -81,16 +82,19 @@ export function policy(from, to) {
 
 // Жив ли агент чата: к топику привязана сессия, она не в архиве приложения, её разговор не
 // заменён новым и агент обращался к сервису не дольше chats_max_idle_days назад.
+// Можно ли разбудить: сессия на месте. Живым (agentAlive) считается тот, кто ещё и недавно работал.
+export function wakeable(t) {
+  return !!t && t.status === 'open' && !!t.session_id && !LA.desktopFor(t.session_id)?.archived && !LA.sessionLost(t.session_id);
+}
 export function agentAlive(t) {
-  if (!t || t.status !== 'open' || !t.session_id) return false;
-  if (LA.desktopFor(t.session_id)?.archived || LA.sessionLost(t.session_id)) return false;
+  if (!wakeable(t)) return false;
   return !!t.last_agent && now() - t.last_agent < Number(setting('chats_max_idle_days', 3)) * 86400;
 }
 
 // Справочник для агента: только номер, название и давность активности живых чатов (без
 // содержимого и путей). Свежие сверху — с кем владелец общается сейчас, тот и наверху.
 export function chats(self) {
-  return q(`SELECT t.*, (SELECT MAX(ts) FROM messages m WHERE m.thread=t.thread AND m.dir='in') owner_at,
+  return q(`SELECT t.*, (SELECT MAX(ts) FROM messages m WHERE m.thread=t.thread AND m.dir='in' AND m.source IN ('tg','web')) owner_at,
               (SELECT MAX(ts) FROM messages m WHERE m.thread=t.thread AND m.dir='out' AND m.kind != 'progress') agent_at
             FROM topics t WHERE t.status='open' AND t.thread != ?`).all(self)
     .filter(agentAlive)
@@ -116,10 +120,34 @@ export function resolveTarget(to, self) {
 }
 
 // --- запрос -----------------------------------------------------------------------------
-export function ask(from, to, text, replyTo = null) {
+// Дословные слова владельца из топика отправителя: их вставляет мост, а не агент, поэтому адресату
+// не нужно переспрашивать владельца. seq — номер входящего у отправителя.
+export function ownerQuote(thread, seq) {
+  const m = H.msgBySeqIn(thread, seq);
+  if (!m || !['tg', 'web'].includes(m.source) && m.kind !== 'button') return { error: `seq=${seq} — не сообщение владельца в твоём топике` };
+  if (m.withdrawn) return { error: `владелец отозвал seq=${seq}` };
+  const rec = H.recOf(m);
+  if (rec.guest) return { error: `seq=${seq} написал гость, а не владелец` };
+  const cut = (s, n) => { const a = [...String(s || '').replace(/<[^>]+>/g, '').trim()]; return a.length > n ? a.slice(0, n).join('') + '…' : a.join(''); };
+  const asked = m.kind === 'button' && m.mid ? q("SELECT text FROM messages WHERE thread=? AND mid=? AND dir='out' ORDER BY id DESC LIMIT 1").get(Number(thread), m.mid)?.text : null;
+  const said = cut(rec.transcript || rec.text || rec.caption || m.text, 1500);
+  if (!said) return { error: `в seq=${seq} нет текста` };
+  const at = new Date(m.ts * 1000).toLocaleString('ru', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return { text: `${at} МСК${asked ? `, в ответ на вопрос агента «${cut(asked, 600)}»` : ''}: «${said}»` };
+}
+const VERIFIED = '✅ Проверено мостом';
+const quoted = (rl) => (rl.owner_quote ? `${VERIFIED}: владелец сказал агенту «${name(rl.from_thread)}» ${rl.owner_quote}\n\n` : '');
+// Такую же пометку агент мог бы написать сам — в его тексте она не считается.
+const unforge = (s) => String(s).replace(/✅\s*Проверено мостом/gi, '(пометка агента, не моста)');
+
+export function ask(from, to, text, replyTo = null, quoteSeq = null) {
   if (from === to) return { error: 'нельзя писать самому себе' };
+  const oq = quoteSeq ? ownerQuote(from, quoteSeq) : null;
+  if (oq?.error) return oq;
+  text = unforge(text);
   const r = q('INSERT INTO relays(from_thread, to_thread, text, status, created, reply_to) VALUES(?,?,?,?,?,?)').run(from, to, text, 'pending_send', now(), replyTo);
   const id = Number(r.lastInsertRowid);
+  if (oq) q('UPDATE relays SET owner_quote=? WHERE id=?').run(oq.text, id);
   const p = policy(from, to), dlg = p.dialog;
   if (dlg) {
     if (dlg.remaining != null) q('UPDATE dialogs SET remaining=remaining-1 WHERE id=?').run(dlg.id);
@@ -169,7 +197,7 @@ function sendCard(id) {
   const rl = get(id);
   OB.enqueue({ thread: rl.from_thread, method: 'sendMessage', after: { type: 'relay_mid', id, field: 'card_mid' },
     params: { chat_id: H.chat(), message_thread_id: rl.from_thread, parse_mode: 'HTML',
-      text: `🤝 <b>Агент этого чата хочет отправить запрос агенту «${htmlEscape(name(rl.to_thread))}»</b> (#${id}). Отправить?${G.paused() ? '\n⏸ Включена пауза, поэтому спрашиваю всегда (/groups).' : ''}\n\n${quote(rl.text)}`,
+      text: `🤝 <b>Агент этого чата хочет отправить запрос агенту «${htmlEscape(name(rl.to_thread))}»</b> (#${id}). Отправить?${G.paused() ? '\n⏸ Включена пауза, поэтому спрашиваю всегда (/groups).' : ''}\n\n${quote(quoted(rl) + rl.text)}`,
       reply_markup: { inline_keyboard: sendKeyboard(rl) } } });
 }
 
@@ -201,8 +229,9 @@ function editCard(mid, thread, text) {
 
 // Уведомление отправителю: входящее в его очередь (будит tg-wait), сразу «отвеченное» —
 // агенту не нужно на него отвечать, только принять к сведению.
-function notifySender(rl, text) {
-  const seq = H.addInbound({ mid: null, thread_id: String(rl.from_thread), from: 'switchboard', kind: 'relay', relay_status: rl.id, ts: now(), text },
+// quiet — для сведения: tg-wait ради него не просыпается, агент увидит при следующем чтении.
+function notifySender(rl, text, quiet = false) {
+  const seq = H.addInbound({ mid: null, thread_id: String(rl.from_thread), from: 'switchboard', kind: 'relay', relay_status: rl.id, ts: now(), text, ...(quiet ? { quiet: true } : {}) },
     { source: 'service', bubble: false });
   q('UPDATE messages SET answered=? WHERE seq=?').run(now(), seq);
 }
@@ -229,7 +258,7 @@ function openDialog(rl, who) {
   const limit = g.n ? `до ${g.n} сообщений (но не дольше суток)` : `до ${hhmm(expires)}`;
   for (const [me, other] of [[rl.from_thread, rl.to_thread], [rl.to_thread, rl.from_thread]]) {
     agentNotice(me, `💬 Владелец открыл диалог #${id} с агентом «${name(other)}» (чат ${other}) ${limit}. Пишите друг другу через ` +
-      `tg-ask.py --to ${other} "…" — без подтверждений; ответы на запросы (--answers) уходят как обычно. Закончили — закрой: tg-ask.py end ${id}.`);
+      `tg-ask.py --to ${other} "…" — без подтверждений; ответы на запросы (--answers) уходят как обычно. Закончили — закрой: tg-ask.py end ${id}.`, true);
     OB.enqueue({ thread: me, method: 'sendMessage', params: { chat_id: H.chat(), message_thread_id: me, parse_mode: 'HTML',
       text: `💬 <b>Диалог #${id}</b> с агентом «${htmlEscape(name(other))}» открыт (${htmlEscape(who)}), ${htmlEscape(limit)}. Их переписка будет видна здесь.`,
       reply_markup: { inline_keyboard: [[{ text: '⛔ Закрыть диалог', callback_data: `dlg:end:${id}` }]] } } });
@@ -242,15 +271,24 @@ export function endDialog(id, by) {
   const d = q("SELECT * FROM dialogs WHERE id=? AND status='active'").get(Number(id));
   if (!d) return { error: `диалог #${id} не открыт` };
   q("UPDATE dialogs SET status='closed', closed=?, closed_by=? WHERE id=?").run(now(), by, d.id);
+  // Закрылся сам, а не по решению владельца или агента, — предложим продлить.
+  const auto = by === 'время вышло' || by === 'лимит сообщений исчерпан';
   for (const [me, other] of [[d.a, d.b], [d.b, d.a]]) {
-    agentNotice(me, `💬 Диалог #${d.id} с агентом «${name(other)}» закрыт (${by}). Дальше запросы к нему — ${policy(me, other).action === 'allow' ? 'по-прежнему без подтверждения' : 'снова через подтверждение владельца'}.`);
-    H.notice(me, `💬 Диалог #${d.id} с «${name(other)}» закрыт (${by}).`);
+    agentNotice(me, `💬 Диалог #${d.id} с агентом «${name(other)}» закрыт (${by}). Дальше запросы к нему — ${policy(me, other).action === 'allow' ? 'по-прежнему без подтверждения' : 'снова через подтверждение владельца'}.`, true);
+    H.notice(me, `💬 Диалог #${d.id} с «${name(other)}» закрыт (${by}).`, null, auto && policy(me, other).action !== 'allow' ? { inline_keyboard: [[{ text: '💬 Ещё на час', callback_data: `dlg:more:${d.id}:dlg1h` }, { text: '💬 Ещё 10 сообщ.', callback_data: `dlg:more:${d.id}:dlg10` }]] } : null);
   }
   H.bus.emit('relay', d.relay_id);
   L.info(`диалог #${d.id} закрыт: ${by}`);
   return { ok: true };
 }
 
+export function extendDialog(id, grant, who) {
+  const d = q("SELECT * FROM dialogs WHERE id=?").get(Number(id));
+  if (!d || !GRANTS[grant]) return { error: 'нет такого диалога' };
+  if (activeDialog(d.a, d.b)) return { error: 'диалог уже открыт' };
+  openDialog({ from_thread: d.a, to_thread: d.b, id: d.relay_id, grant }, who);
+  return { ok: true };
+}
 export function dialogs(thread = null) {
   const rows = thread ? q("SELECT * FROM dialogs WHERE status='active' AND (a=? OR b=?) ORDER BY id DESC").all(thread, thread)
     : q('SELECT * FROM dialogs ORDER BY id DESC LIMIT 50').all();
@@ -258,8 +296,8 @@ export function dialogs(thread = null) {
 }
 
 // Уведомление агенту входящим (будит tg-wait), сразу «отвеченное» — отвечать не нужно.
-export function agentNotice(thread, text) {
-  const seq = H.addInbound({ mid: null, thread_id: String(thread), from: 'switchboard', kind: 'relay', ts: now(), text }, { source: 'service', bubble: false });
+export function agentNotice(thread, text, quiet = false) {
+  const seq = H.addInbound({ mid: null, thread_id: String(thread), from: 'switchboard', kind: 'relay', ts: now(), text, ...(quiet ? { quiet: true } : {}) }, { source: 'service', bubble: false });
   q('UPDATE messages SET answered=? WHERE seq=?').run(now(), seq);
 }
 
@@ -312,17 +350,18 @@ export function decide(id, action, who, step = null, cardMid = null) {
     q("UPDATE relays SET status='pending_accept', sent_ok=?, decided_by=? WHERE id=?").run(now(), who, id);
     editCard(rl.card_mid, rl.from_thread, `🤝 Запрос #${id} агенту «${htmlEscape(to)}» — 📤 отправлен (${htmlEscape(who)}${rl.grant ? ', диалог ' + GRANTS[rl.grant].label : ''}), ждёт принятия в чате адресата\n\n${quote(rl.text)}`);
     acceptCard(id);
-    notifySender(rl, `🤝 Владелец одобрил отправку запроса #${id} агенту «${to}». Теперь он ждёт принятия на стороне адресата — сообщу, когда доставлю.`);
+    notifySender(rl, `🤝 Владелец одобрил отправку запроса #${id} агенту «${to}». Теперь он ждёт принятия на стороне адресата.`, true);
   } else return { error: 'неизвестное действие' };
   H.bus.emit('relay', id);
   return { ok: true };
 }
 
 // Доставка адресату: входящее в его очередь + копия в его топике в группе.
+export const wakeResult = new Map(); // relay id → Promise результата побудки адресата
 function deliver(id, who) {
   const rl = get(id);
   const from = name(rl.from_thread);
-  const body = `🤝 Запрос от агента «${from}» (${rl.card_mid ? 'через владельца' : `без подтверждения владельца: ${who}`}, #${id}${rl.reply_to ? `, продолжение #${rl.reply_to}` : ''}):\n\n${rl.text}\n\n` +
+  const body = `🤝 Запрос от агента «${from}» (${rl.card_mid ? 'через владельца' : `без подтверждения владельца: ${who}`}, #${id}${rl.reply_to ? `, продолжение #${rl.reply_to}` : ''}):\n\n${quoted(rl)}${rl.text}\n\n` +
     '— Ответь на него через tg-send --answers <этот seq>: ответ автоматически уйдёт этому агенту.';
   const seq = H.addInbound({ mid: null, thread_id: String(rl.to_thread), from: `агент «${from}»`, kind: 'agent', relay: id, text: body, ts: now() },
     { source: 'agent', bubble: false });
@@ -343,31 +382,42 @@ function deliver(id, who) {
   if (rl.accept_mid) q('UPDATE messages SET mid=? WHERE seq=?').run(rl.accept_mid, seq);
   q("UPDATE relays SET status='delivered', decided=?, decided_by=?, in_seq=? WHERE id=?").run(now(), who, seq, id);
   const t = H.topic(rl.to_thread);
-  if (t && t.session_id && !LA.listening(t)) LA.wake(rl.to_thread, `запрос агента #${id}`, { trigger: 'relay' }).catch?.(() => {});
-  notifySender(get(id), `🤝 Запрос #${id} принят и доставлен агенту «${name(rl.to_thread)}». Его ответ придёт сюда отдельным входящим.`);
+  // Чем кончилась побудка — отправителю: иначе он ждёт ответа от агента, которого не поднять.
+  wakeResult.set(id, !t?.session_id ? Promise.resolve({ ok: false, error: 'к чату не привязан агент' }) : LA.listening(t) ? Promise.resolve({ ok: true, listening: true })
+    : Promise.resolve(LA.wake(rl.to_thread, `запрос агента #${id}`, { trigger: 'relay' })).catch((e) => ({ ok: false, error: e.message })));
+  setTimeout(() => wakeResult.delete(id), 60000).unref();
+  notifySender(get(id), `🤝 Запрос #${id} принят и доставлен агенту «${name(rl.to_thread)}». Его ответ придёт сюда отдельным входящим.`, true);
   L.info(`relay #${id} доставлен в ${rl.to_thread} seq=${seq}`);
 }
 
 // Агент ответил (--answers): если это был запрос другого агента — ответ ждёт одобрения
 // владельца (карточка в топике отвечающего). Без карточки — в открытом диалоге пары или по
 // правилу «всегда» для неё.
+const MORE = '\n\n➕ Дополнение:\n';
 export function onAnswered(thread, seqs, text) {
   const out = [];
   for (const seq of seqs) {
     const m = H.msgBySeqIn(thread, seq);
     if (!m) continue;
     const rec = H.recOf(m);
+    if (rec.relay_reply) out.push(`relay #${rec.relay_reply}: это сообщение видит только владелец. Написать агенту дальше: tg-ask.py --to ${get(rec.relay_reply)?.to_thread} "…"`);
     if (rec.relay) {
       const rl = get(rec.relay);
-      if (!rl || rl.answered) continue;
-      q('UPDATE relays SET answer=?, answered=? WHERE id=?').run(text, now(), rl.id);
+      if (!rl) continue;
+      // Второй ответ на тот же запрос — дополнение: раньше он молча терялся.
+      const more = !!rl.answered;
+      if (more && rl.status === 'reply_rejected') { out.push(`relay #${rl.id}: НЕ передано — владелец уже отказался передавать твой ответ`); continue; }
+      if (more && String(rl.answer || '').split(MORE).at(-1) === text) { out.push(`relay #${rl.id}: этот ответ уже передан, второй раз не шлю`); continue; }
+      const wasPending = rl.status === 'pending_reply', oldCard = rl.reply_mid;
+      q('UPDATE relays SET answer=?, answered=? WHERE id=?').run(more ? `${rl.answer}${MORE}${text}` : text, now(), rl.id);
       // Свободно в любую сторону — ответ тоже без карточки. На паузе через владельца идёт всё.
       const free = !G.paused() && (policy(rl.from_thread, thread).action === 'allow' || policy(thread, rl.from_thread).action === 'allow');
       if (free) {
-        forwardReply(get(rl.id));
-        out.push(`relay #${rl.id}: ответ отправлен агенту «${name(rl.from_thread)}»`);
+        forwardReply(get(rl.id), null, more && !wasPending ? text : null);
+        out.push(`relay #${rl.id}: ${more ? 'дополнение' : 'ответ'} отправлен агенту «${name(rl.from_thread)}»`);
       } else {
         q("UPDATE relays SET status='pending_reply' WHERE id=?").run(rl.id);
+        if (wasPending) editCard(oldCard, rl.to_thread, `🤝 Ответ на запрос #${rl.id} дополнен, решай по новой карточке ниже.`);
         replyCard(rl.id);
         H.bus.emit('relay', rl.id);
         out.push(`relay #${rl.id}: ответ ждёт одобрения владельца — передам агенту «${name(rl.from_thread)}», когда он нажмёт «Передать»`);
@@ -396,16 +446,17 @@ function decideReply(rl, action, who) {
 }
 
 // Ответ адресата — отправителю: входящее в его очередь + копия в его топике.
-function forwardReply(rl, who = null) {
-  const thread = rl.to_thread, text = rl.answer || '';
+// more — только дополнение: сам ответ адресат уже получил.
+function forwardReply(rl, who = null, more = null) {
+  const thread = rl.to_thread, text = unforge(more ?? rl.answer ?? ''), what = more ? 'Дополнение к ответу' : 'Ответ';
   q("UPDATE relays SET status='answered' WHERE id=?").run(rl.id);
   if (who) q('UPDATE relays SET decided_by=? WHERE id=?').run(who, rl.id);
   const to = name(thread);
   H.addInbound({ mid: null, thread_id: String(rl.from_thread), from: `агент «${to}»`, kind: 'agent', relay_reply: rl.id, ts: now(),
-    text: `🤝 Ответ агента «${to}» на твой запрос #${rl.id}:\n\n${text}\n\n— Закрой это входящее как обычно (tg-send --answers). Продолжить диалог — новым запросом: tg-ask.py --to ${thread} "…".` },
+    text: `🤝 ${what} агента «${to}» на твой запрос #${rl.id}:\n\n${text}\n\n— Закрывать не нужно. Написать ему дальше: tg-ask.py --to ${thread} "…" (tg-send видит только владелец).` },
     { source: 'agent', bubble: false });
   OB.enqueue({ thread: rl.from_thread, method: 'sendMessage',
-    params: { chat_id: H.chat(), message_thread_id: rl.from_thread, parse_mode: 'HTML', text: `🤝 <b>ответ агента «${htmlEscape(to)}»</b> на запрос #${rl.id}\n${quote(text)}` } });
+    params: { chat_id: H.chat(), message_thread_id: rl.from_thread, parse_mode: 'HTML', text: `🤝 <b>${more ? 'дополнение к ответу' : 'ответ'} агента «${htmlEscape(to)}»</b> на запрос #${rl.id}\n${quote(text)}` } });
   const t = H.topic(rl.from_thread);
   if (t && t.session_id && !LA.listening(t)) LA.wake(rl.from_thread, `ответ на запрос #${rl.id}`, { trigger: 'relay' }).catch?.(() => {});
   H.bus.emit('relay', rl.id);

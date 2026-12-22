@@ -280,6 +280,7 @@ export function markWithdrawn(m, reason) {
   const nm = q('SELECT * FROM messages WHERE id=?').get(m.id);
   if (nm.status_mid) editStatus(nm, '🗑 Отозвано');
   L.info(`отозвано seq=${m.seq} thread=${m.thread} (${reason})`);
+  bus.emit('withdrawn', m);
   emitMessage(m.id);
 }
 
@@ -289,6 +290,10 @@ export function unread(thread) {
 }
 export function owed(thread) {
   return q(`SELECT * FROM messages WHERE thread=? AND dir='in' AND read IS NOT NULL AND answered IS NULL AND withdrawn IS NULL ORDER BY seq`).all(Number(thread));
+}
+// Последнее, ради чего стоит будить: тихие уведомления (rec.quiet) ждут следующего чтения.
+export function hasLoud(thread, after) {
+  return !!q("SELECT 1 FROM messages WHERE thread=? AND seq>? AND dir='in' AND withdrawn IS NULL AND json_extract(rec, '$.quiet') IS NULL LIMIT 1").get(Number(thread), Number(after) || 0);
 }
 export function latestSeqFor(thread) {
   return q("SELECT MAX(seq) s FROM messages WHERE thread=? AND dir='in'").get(Number(thread)).s || 0;
@@ -343,7 +348,7 @@ export function sendText(thread, text, { html = false, md = false, replyMid = nu
       reply_parameters: i === 0 && replyMid ? TG.replyParams(replyMid) : undefined,
       reply_markup: markup && i === chunks.length - 1 ? markup : undefined,
     },
-    after: i === 0 ? { type: 'msg_mid', msg_id: msgId } : null,
+    after: { type: i === 0 ? 'msg_mid' : 'msg_chunk', msg_id: msgId },
   }));
   emitMessage(msgId);
   return { msgId, jobIds, chunks: chunks.length };
@@ -383,14 +388,22 @@ OB.onAfter('msg_mid', (a, res) => {
   q('UPDATE messages SET mid=?, send_error=NULL WHERE id=?').run(res?.message_id ?? null, a.msg_id);
   emitMessage(a.msg_id);
 });
+// Остальные куски длинного сообщения: ответ на любой из них — ответ на это сообщение.
+OB.onAfter('msg_chunk', (a, res) => {
+  const m = res?.message_id ? q('SELECT rec FROM messages WHERE id=?').get(a.msg_id) : null;
+  if (!m) return;
+  const rec = JSON.parse(m.rec || '{}');
+  rec.chunks = [...(rec.chunks || []), res.message_id];
+  q('UPDATE messages SET rec=? WHERE id=?').run(JSON.stringify(rec), a.msg_id);
+});
 OB.onFail('msg_mid', (a, err) => {
   q('UPDATE messages SET send_error=? WHERE id=?').run(err, a.msg_id);
   emitMessage(a.msg_id);
 });
 
 // Служебное сообщение в топик (ответ на /ping, уведомления сервиса).
-export function notice(thread, text, replyMid = null) {
-  return sendText(thread, text, { source: 'service', replyMid });
+export function notice(thread, text, replyMid = null, markup = null) {
+  return sendText(thread, text, { source: 'service', replyMid, markup });
 }
 
 // --- события для веба -----------------------------------------------------------

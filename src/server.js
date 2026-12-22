@@ -16,6 +16,7 @@ import * as AG from './agentapi.js';
 import * as W from './webapi.js';
 import { importLegacy } from './migrate.js';
 import * as RL from './relay.js';
+import * as CF from './conf.js';
 import * as SH from './shares.js';
 import * as DV from './devices.js';
 
@@ -42,6 +43,7 @@ P.setCommandHooks({
   wake: (thread, by) => LA.wake(thread, by, { trigger: 'telegram' }),
   relay: (id, action, by, step, mid) => RL.decide(id, action, by, step, mid),
   endDialog: (id, by) => RL.endDialog(id, by),
+  extendDialog: (id, grant, by) => RL.extendDialog(id, grant, by),
   presence: (thread) => { const t = H.topic(thread); return t ? `agent: ${LA.presence(t).label}` : ''; },
   session: LA,
 });
@@ -179,7 +181,7 @@ function sendDeviceFile(req, res, device, body) {
   const fp = path.resolve(String(body.path || ''));
   const mine = DV.inside(DV.uploadDir(device), fp);
   const listed = DV.inside(MEDIA, fp) && q('SELECT 1 FROM messages WHERE thread=? AND instr(rec, ?) > 0 LIMIT 1').get(thread, JSON.stringify(fp).slice(1, -1));
-  if (!(mine || listed) || !fs.existsSync(fp) || !fs.statSync(fp).isFile()) return send(res, 404, { error: 'нет такого файла в твоём топике' });
+  if (!(mine || listed || (DV.inside(MEDIA, fp) && CF.hasFile(thread, fp))) || !fs.existsSync(fp) || !fs.statSync(fp).isFile()) return send(res, 404, { error: 'нет такого файла в твоём топике' });
   res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': fs.statSync(fp).size });
   fs.createReadStream(fp).pipe(res);
 }

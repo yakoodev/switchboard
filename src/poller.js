@@ -362,6 +362,8 @@ async function handleDelete(m, thread) {
   const alreadyRead = !!(msg.read || msg.answered);
   H.markWithdrawn(msg, 'user /delete');
   del(msg.mid); del(m.message_id);
+  // Конфа и канал: копию убрал conf.js, тех, кто успел прочитать, он предупредил.
+  if (CF.byThread(thread)) return void H.notice(thread, '🗑 Удалил. Кто ещё не читал, не увидит; кто уже прочитал, получит просьбу забыть. Секреты лучше сменить.');
   H.notice(thread, alreadyRead ? '⚠️ Это сообщение агент уже прочитал — пометил как отозванное, он не будет на него опираться.'
     : `🗑 Отозвано — агент это не увидит${msg.text ? ': ' + msg.text.slice(0, 40) : '.'}`);
 }
@@ -430,6 +432,12 @@ async function handleCallback(cq) {
     return ack('🔗 Ссылка готова');
   }
   if (data.startsWith('gst:')) return ack(GU.handleCallback(cq, senderName(cq.from)));
+  if (data.startsWith('dlg:more:')) {
+    const [, , id, grant] = data.split(':');
+    const r = commandHooks.extendDialog ? commandHooks.extendDialog(Number(id), grant, `владелец (${senderName(cq.from)})`) : { error: 'нет модуля' };
+    if (msg.message_id) TG.call('editMessageReplyMarkup', { chat_id: H.chat(), message_id: msg.message_id, reply_markup: { inline_keyboard: [] } }, { timeout: 15 }).catch(() => {});
+    return ack(r.error ? `⚠️ ${r.error}` : '💬 Диалог продлён');
+  }
   if (data.startsWith('dlg:end:')) {
     const r = commandHooks.endDialog ? commandHooks.endDialog(Number(data.slice(8)), `владелец (${senderName(cq.from)})`) : { error: 'нет модуля' };
     if (!r.error && cq.message?.message_id) TG.call('editMessageReplyMarkup', { chat_id: H.chat(), message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } }, { timeout: 15 }).catch(() => {});

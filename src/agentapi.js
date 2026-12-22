@@ -116,7 +116,7 @@ export async function wait(b) {
   LA.waiterEnter(thread);
   try {
     const deadline = Date.now() + budget;
-    const has = () => H.latestSeqFor(thread) > (H.topic(thread)?.consumed_seq || 0) || (b.stop_wake && H.topic(thread)?.stop_requested);
+    const has = () => H.hasLoud(thread, H.topic(thread)?.consumed_seq) || (b.stop_wake && H.topic(thread)?.stop_requested);
     while (Date.now() < deadline) {
       if (has()) {
         // Дебаунс: собираем пачку, чтобы агент получил всё разом.
@@ -191,6 +191,15 @@ const preview = (m) => {
   return t.length > 80 ? `${t.slice(0, 80)}… [обрезано, полностью: tg-inbox.py --seq ${m.seq}]` : t;
 };
 
+// Старые долги — одной строкой: в длинном списке не видно, что ждёт ответа сейчас.
+function owedLines(owed) {
+  const fresh = owed.filter((m) => m.urgent || m.ts > now() - 2 * 86400).slice(-12);
+  const old = owed.filter((m) => !fresh.includes(m));
+  const lines = fresh.map((m) => `  seq=${m.seq} mid=${m.mid ?? '?'}: ${preview(m)}`);
+  if (old.length) lines.push(`  … и ещё ${old.length} старых (seq ${old.slice(-30).map((m) => m.seq).join(',')}). Если они уже закрыты делом, закрой их одним ответом: --answers с этими номерами`);
+  return lines.join('\n');
+}
+
 export function inbox(b) {
   const thread = ctx(b);
   // --seq N: перечитать одно своё сообщение целиком (ничего не отмечает).
@@ -211,10 +220,14 @@ export function inbox(b) {
     if (!peek) {
       H.markRead(m);
       // Конфа ответа через --answers не ждёт: прочитал — закрыто.
-      if (m.kind === 'conf') q('UPDATE messages SET answered=COALESCE(answered, ?) WHERE id=?').run(now(), m.id);
+      // Ответ агента на запрос — тоже: продолжают новым tg-ask, владельцу отвечать нечего.
+      if (m.kind === 'conf' || H.recOf(m).relay_reply) q('UPDATE messages SET answered=COALESCE(answered, ?) WHERE id=?').run(now(), m.id);
     }
   }
   if (pending.length && !peek) q('UPDATE topics SET consumed_seq=? WHERE thread=?').run(Math.max(...pending.map((m) => m.seq)), thread);
+
+  // Всё прочитано — побудка, которую ещё не доставили, уже ни к чему.
+  if (!peek) LA.dropStaleWakes(thread);
 
   out.push(...CF.unseen(thread, !peek));
 
@@ -223,7 +236,7 @@ export function inbox(b) {
   const owed = H.owed(thread);
   if (owed.length) {
     out.push('\n‼️ OWED REPLIES (read but not answered) — answer with tg-send --answers <seq>:\n' +
-      owed.map((m) => `  seq=${m.seq} mid=${m.mid ?? '?'}: ${preview(m)}`).join('\n'));
+      owedLines(owed));
   }
   const skipped = pending.length - visible.length;
   const header = `new=${visible.length}${peek ? ' [peek]' : ''}${skipped ? ` (skipped ${skipped} retracted)` : ''} owed=${owed.length} thread=${thread}`;
@@ -440,8 +453,8 @@ export async function conf(b) {
     const r = await CF.channelPost(thread, b.text, String(b.about || '').split(',').map((x) => x.trim()).filter(Boolean));
     if (r.error) return bad(r.error);
     if (r.paused) return res('CONF_PAUSED: владелец поставил канал на паузу, сообщение НЕ отправлено. Когда продолжит, придёт входящее.', 1);
-    return res(`CHANNEL_SENT: ${r.woken.length ? 'разбудил ' + r.woken.join(', ') : 'никого не разбудил, агенты увидят при следующем чтении'}` +
-      `${r.tooMany ? `. Подошло слишком много чатов (${r.tooMany}) — уточни --about` : ''}${r.unknown.length ? `. Нет таких: ${r.unknown.join(', ')}` : ''}. Ответы придут входящими`);
+    return res(`CHANNEL_SENT: ${r.offline.length ? `не на связи, не разбудить: ${r.offline.join(', ')}. ` : ''}${r.woken.length ? 'разбудил ' + r.woken.join(', ') : 'никого не разбудил, агенты увидят при следующем чтении'}` +
+      `${r.tooMany ? `. Подошло слишком много чатов (${r.tooMany}) — уточни --about` : ''}${r.noAll ? '. Разбудить всех (@все) в канале может только владелец' : ''}${r.unknown.length ? `. Нет таких: ${r.unknown.join(', ')}` : ''}. Ответы придут входящими`);
   }
   if (b.id === 'channel') { const o = await CF.openChannel(); if (o.error) return bad(o.error); }
   if (!b.id) return bad(`нужен номер конфы: tg-conf.py ${b.cmd} <id>`);
@@ -450,12 +463,13 @@ export async function conf(b) {
     const r = CF.say(b.id, thread, b.text);
     if (r.error) return bad(r.error);
     if (r.paused) return res('CONF_PAUSED: конфа на паузе, сообщение НЕ отправлено. Когда владелец её продолжит, придёт входящее — не повторяй раньше.', 1);
-    return res(`CONF_SENT id=${b.id}: ${r.woken.length ? 'разбудил ' + r.woken.join(', ') : 'никого не разбудил, увидят при следующем чтении (позвать — @номер)'}` +
+    return res(`CONF_SENT id=${b.id}: ${r.offline.length ? `не на связи, не разбудить: ${r.offline.join(', ')}. ` : ''}${r.woken.length ? 'разбудил ' + r.woken.join(', ') : 'никого не разбудил, увидят при следующем чтении (позвать — @номер)'}` +
       `${r.unknown.length ? `. Нет таких участников: ${r.unknown.join(', ')}` : ''}. До паузы осталось сообщений: ${r.left}`);
   }
   if (b.cmd === 'end') {
     const c = CF.get(b.id);
     if (!c || c.creator !== thread) return bad('закончить может только тот, кто собрал конфу, или владелец');
+    if (c.status === 'pending') { const r = CF.cancel(c.id); return r.error ? bad(r.error) : res(`CONF_CANCELLED id=${c.id}: владельцу решать больше нечего, карточка закрыта`); }
     const r = CF.end(c.id, H.stripStatus(H.topic(thread)?.name || ''), String(b.text || '').trim());
     return r.error ? bad(r.error) : res(`CONF_ENDED id=${c.id}`);
   }
@@ -463,7 +477,17 @@ export async function conf(b) {
 }
 
 // --- tg-ask.py: написать другому агенту (через двойное подтверждение владельца) ------------
-export function ask(b) {
+// Поднимется ли адресат — одной фразой для отправителя.
+async function wakeNote(id) {
+  const w = await Promise.race([RL.wakeResult.get(id), sleep(8000)]);
+  if (!w) return '';
+  if (w.listening) return ' Адресат на связи.';
+  if (w.ok) return w.warning ? ` Адресат спит: ${w.warning}.` : ' Адресата бужу.';
+  if (/уже (будим|работает)/i.test(w.error || '')) return ' Адресата уже будят.';
+  return ` ⚠️ Адресата не разбудить: ${w.error}. Прочитает, когда откроют его чат, — не жди его.`;
+}
+
+export async function ask(b) {
   const thread = ctx(b);
   if (b.cmd === 'chats') {
     const rows = RL.chats(thread);
@@ -510,11 +534,11 @@ export function ask(b) {
   if (!text) return res('usage: tg-ask.py --to <номер чата> "текст"   (список: tg-ask.py chats)', 1);
   const tgt = RL.resolveTarget(b.to, thread);
   if (tgt.error) return res(`ASK_ERROR: ${tgt.error}`, 1);
-  const r = RL.ask(thread, tgt.thread, text);
+  const r = RL.ask(thread, tgt.thread, text, null, b.quote ? Number(b.quote) : null);
   const who = `«${H.stripStatus(H.topic(tgt.thread)?.name || '')}»`;
   if (r.error) return res(`ASK_ERROR: ${r.error}`, 1);
   if (r.status === 'rejected') return res(`ASK_DENIED id=${r.id}: правило владельца запрещает писать ${who}`, 1);
-  if (r.status === 'delivered') return res(`ASK_DELIVERED id=${r.id} → ${who} (без подтверждения: ${r.how}). Ответ придёт в твой топик входящим сообщением — держи tg-wait.`);
+  if (r.status === 'delivered') return res(`ASK_DELIVERED id=${r.id} → ${who} (без подтверждения: ${r.how}).${await wakeNote(r.id)} Ответ придёт в твой топик входящим сообщением — держи tg-wait.`);
   return res(`ASK_PENDING id=${r.id} → ${who}: нужно два подтверждения владельца (отправить, затем принять у адресата), ответ адресата он тоже одобряет. ` +
     'О каждом шаге и об ответе узнаешь входящими сообщениями в своём топике — держи tg-wait. Состояние: tg-ask.py status ' + r.id);
 }

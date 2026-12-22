@@ -384,6 +384,13 @@ export function activeWake(thread) {
   return w;
 }
 
+// Агент сам всё прочитал — автоматическую побудку, которую ещё не доставили, отменяем.
+// Нажатие владельца («Запустить», /wake) не трогаем.
+export function dropStaleWakes(thread) {
+  if (H.unread(thread).length) return;
+  const n = q("UPDATE wakes SET status='failed', result='не понадобилась: агент сам всё прочитал', ended=? WHERE thread=? AND status='pending' AND trigger IN ('relay','auto')").run(now(), Number(thread)).changes;
+  if (n) H.bus.emit('topic', Number(thread));
+}
 export function wakePrompt(t) {
   const un = H.unread(t.thread).length;
   const ow = H.owed(t.thread).length;
