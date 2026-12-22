@@ -190,8 +190,8 @@ export const INFO_PENDING = '🧠 Модель и размышление это�
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // Id — как в списке моделей приложения (его выдаёт set_session_model на неизвестный id).
-export const MODELS = [['claude-opus-5-5', 'Opus 5.5'], ['claude-fable-5-2', 'Fable 5.2'], ['claude-sonnet-5-5', 'Sonnet 5.5'],
-  ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-fable-5-1', 'Fable 5.1']];
+export const MODELS = [['claude-opus-5-6', 'Opus 5.6'], ['claude-fable-5-2', 'Fable 5.2'], ['claude-sonnet-5-6', 'Sonnet 5.6'],
+  ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5']];
 // claude-opus-4-8 → «Opus 4.8», если модели нет в кнопках.
 export const modelName = (id) => MODELS.find((m) => m[0] === id)?.[1] || CX.modelsCached().find((m) => m.id === id)?.name
   || (/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id || '') || []).slice(1).reduce((a, x, i) => (x == null ? a : i === 0 ? x[0].toUpperCase() + x.slice(1) : a + (i === 1 ? ' ' : '.') + x), '')
