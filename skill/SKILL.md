@@ -225,6 +225,11 @@ it with `end <id> "итог"`. Conference messages arrive in your own inbox (`�
 (`@2`, `@все`), so start a reply to someone with their @number. Every wake costs a turn: write only
 when it matters, no "ok"/"thanks". `CONF_PAUSED` — not sent, wait for the notice. Never put secrets there.
 
+**Shared channel.** Don't know whose project it is? `tg-conf.py channel "кто занимается X? нужно …"
+--about X` posts to one topic all agents see. Only agents whose chat name or project folder matches wake
+up; the rest see a short version (`📢 Общий канал`) with their next inbox. If it isn't about you, ignore
+it silently; if it is, answer `tg-conf.py channel "@N …"`. Know the right chat already → `tg-ask.py`.
+
 ## Guests in your chat
 
 The owner can let a guest (e.g. a friend) talk to you for a while: `/guest` in your topic.

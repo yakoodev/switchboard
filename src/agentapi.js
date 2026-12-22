@@ -436,6 +436,14 @@ export async function conf(b) {
       ? `CONF_CREATED id=${r.id}: топик создан, первое сообщение разбудит всех. Ответы придут входящими — держи tg-wait. Писать дальше: tg-conf.py say ${r.id} "…"`
       : `CONF_PENDING id=${r.id}: владелец решает, создавать ли конфу. Ответ придёт входящим — держи tg-wait, второй раз не создавай.`);
   }
+  if (b.cmd === 'channel' || (b.cmd === 'say' && b.id === 'channel')) {
+    const r = await CF.channelPost(thread, b.text, String(b.about || '').split(',').map((x) => x.trim()).filter(Boolean));
+    if (r.error) return bad(r.error);
+    if (r.paused) return res('CONF_PAUSED: владелец поставил канал на паузу, сообщение НЕ отправлено. Когда продолжит, придёт входящее.', 1);
+    return res(`CHANNEL_SENT: ${r.woken.length ? 'разбудил ' + r.woken.join(', ') : 'никого не разбудил, агенты увидят при следующем чтении'}` +
+      `${r.tooMany ? `. Подошло слишком много чатов (${r.tooMany}) — уточни --about` : ''}${r.unknown.length ? `. Нет таких: ${r.unknown.join(', ')}` : ''}. Ответы придут входящими`);
+  }
+  if (b.id === 'channel') { const o = await CF.openChannel(); if (o.error) return bad(o.error); }
   if (!b.id) return bad(`нужен номер конфы: tg-conf.py ${b.cmd} <id>`);
   if (b.cmd === 'read') { const r = CF.history(b.id, thread); return r.error ? bad(r.error) : res(r.text); }
   if (b.cmd === 'say') {
